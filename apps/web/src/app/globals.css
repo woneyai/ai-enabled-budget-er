@@ -1102,7 +1102,8 @@ button.dash-goal-card {
 }
 
 .sso-btn-skeleton {
-  opacity: 0.7;
+  cursor: wait;
+  text-align: center;
   position: relative;
   overflow: hidden;
 }

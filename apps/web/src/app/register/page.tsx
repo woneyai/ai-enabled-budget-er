@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
-import { isMfaChallenge, type OAuthProvider } from "@woney/api-client";
+import { useMemo, useState } from "react";
+import { isMfaChallenge } from "@woney/api-client";
 import { AuthBrand } from "@/components/AuthBrand";
 import { AuthAlert, FadeIn } from "@/components/MotionEnter";
 import { SsoButtons } from "@/components/SsoButtons";
+import { SignInRetry, SignInWait, useSignInOptions } from "@/components/SignInOptions";
 import { PasswordStrength } from "@/components/ui";
 import { afterSignIn } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
@@ -28,30 +29,12 @@ export default function RegisterPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [stage, setStage] = useState<"form" | "creating" | "created">("form");
-  const [providers, setProviders] = useState<OAuthProvider[]>([]);
-  const [open, setOpen] = useState<boolean>();
-  const [ssoLoading, setSsoLoading] = useState(true);
-  const [ssoNote, setSsoNote] = useState<string | null>(null);
+  const { open, providers, loading: ssoLoading, failed, retry } = useSignInOptions();
   const strength = useMemo(() => passwordScore(password), [password]);
-
-  useEffect(() => {
-    api
-      .listOAuthProviders()
-      .then((r) => {
-        setOpen(r.email_signup_available !== false);
-        setProviders(r.providers);
-        setSsoNote(null);
-      })
-      .catch(() => {
-        setProviders([]);
-        setSsoNote("Sign-in providers unavailable. Check your connection and try again.");
-      })
-      .finally(() => setSsoLoading(false));
-  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (stage !== "form" || ssoLoading || open === false) return;
+    if (stage !== "form" || open !== true) return;
     setError(null);
     if (strength.score < 3) {
       setError("Choose a stronger password before continuing.");
@@ -97,7 +80,7 @@ export default function RegisterPage() {
         />
         <section className="auth-panel">
           {ssoLoading ? (
-            <div className="auth-card" role="status">Checking registration availability…</div>
+            <div className="auth-card"><SignInWait label="Checking registration availability…" /></div>
           ) : open === false ? (
             <FadeIn y={10} className="auth-card">
               <h1>Private beta</h1>
@@ -123,8 +106,8 @@ export default function RegisterPage() {
             <FadeIn y={10} className="auth-card">
               <h1>Create your account</h1>
               <p className="sub">We’ll email a six-digit code to verify your address. You can then add an authenticator app.</p>
-              <SsoButtons providers={providers} intent="signup" loading={ssoLoading} disabled={stage !== "form"} />
-              {ssoNote && !providers.length && !ssoLoading && <p className="muted">{ssoNote}</p>}
+              {failed ? <SignInRetry retry={retry} /> :
+                <SsoButtons providers={providers} intent="signup" disabled={stage !== "form"} />}
               <form onSubmit={submit}>
                 <div className="field">
                   <label htmlFor="name">Full name</label>
@@ -167,7 +150,7 @@ export default function RegisterPage() {
                   />
                   <PasswordStrength password={password} />
                 </div>
-                <button className="btn btn-primary btn-block" disabled={ssoLoading || stage === "creating" || strength.score < 3 || !displayName.trim()}>
+                <button className="btn btn-primary btn-block" disabled={open !== true || stage === "creating" || strength.score < 3 || !displayName.trim()}>
                   {stage === "creating" ? "Creating…" : "Create account"}
                 </button>
               </form>

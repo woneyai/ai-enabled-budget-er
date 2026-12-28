@@ -147,6 +147,10 @@ function documentForm(input: DocumentInput) {
 }
 
 export class WoneyClient {
+  // A sleeping beta server can take more than 30 seconds to answer. Apply
+  // this allowance only on startup or after inactivity, never to every read.
+  private lastResponseAt?: number;
+
   constructor(
     private baseUrl: string,
     private storage: TokenStorage = new MemoryTokenStorage(),
@@ -167,17 +171,36 @@ export class WoneyClient {
     if (token) headers.Authorization = `Bearer ${token}`;
     const generation = this.session;
     const controller = new AbortController();
-    const timeout =
-      this.opts.timeoutMs ?? (path.startsWith("/v1/connections/") && method !== "GET" ? 90000 : 25000);
+    const started = Date.now();
+    const cold = this.lastResponseAt === undefined || started - this.lastResponseAt >= 10 * 60_000;
+    const timeout = this.opts.timeoutMs ?? (
+      path.startsWith("/v1/connections/") && method !== "GET" ? 90_000 :
+      cold && (method === "GET" || path.startsWith("/v1/auth/")) ? 60_000 : 25_000
+    );
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
-      const resp = await fetch(this.baseUrl.replace(/\/$/, "") + path, {
+      const send = () => fetch(this.baseUrl.replace(/\/$/, "") + path, {
         method,
         headers,
         signal: controller.signal,
         credentials: "include",
         body: form ? body : body === undefined ? undefined : JSON.stringify(body),
       });
+      // One transient retry shares the original deadline. Keep this strictly
+      // around the read itself, away from writes including refresh rotation.
+      const canRetry = () => cold && method === "GET" && !opts.retried &&
+        !controller.signal.aborted && Date.now() - started + 1_500 < timeout;
+      let resp = await send().catch((error: unknown) => {
+        if (!canRetry() || !(error instanceof TypeError)) throw error;
+        return null;
+      });
+      if (!resp || (canRetry() && [502, 503, 504].includes(resp.status) && !resp.headers.has("Retry-After"))) {
+        await new Promise(resolve => setTimeout(resolve, 750));
+        if (controller.signal.aborted) throw new ApiError(408, "Read timed out");
+        if (opts.auth && generation !== this.session) throw new ApiError(401, "Sign in again.");
+        resp = await send();
+      }
+      if (resp.status < 500) this.lastResponseAt = Date.now();
       if (opts.auth && generation !== this.session) throw new ApiError(401, "Sign in again.");
       if (resp.status === 401 && opts.auth && !opts.retried) {
         clearTimeout(timer);
@@ -197,7 +220,9 @@ export class WoneyClient {
         );
       }
       if (resp.status === 204) return undefined as T;
-      return (await resp.json()) as T;
+      const result = await resp.json() as T;
+      if (opts.auth && generation !== this.session) throw new ApiError(401, "Sign in again.");
+      return result;
     } catch (err) {
       if (controller.signal.aborted) {
         throw new ApiError(408, method === "GET" ? "Read timed out" : "Outcome unknown");
@@ -232,6 +257,7 @@ export class WoneyClient {
         refreshToken ? { refresh_token: refreshToken } : {},
       );
       if (generation !== this.session) return false;
+      if (!pair?.access_token) throw new ApiError(502, "Session unavailable");
       this.storage.setTokens(pair);
       return true;
     } catch (error) {
@@ -248,6 +274,26 @@ export class WoneyClient {
   }
 
   // --- auth ---
+
+  /** Resume a saved session. Only a definitive rejection discards credentials. */
+  async restoreSession(): Promise<UserResponse | null> {
+    const generation = this.session;
+    try {
+      const needsRefresh = !this.storage.getAccessToken();
+      if (needsRefresh && !(await this.tryRefresh())) return null;
+      if (generation !== this.session) return null;
+      const user = await this.request<UserResponse>("GET", "/v1/users/me", undefined, {
+        auth: true, retried: needsRefresh,
+      });
+      if (!user?.id) throw new ApiError(502, "Profile unavailable");
+      return generation === this.session ? user : null;
+    } catch (error) {
+      if (generation !== this.session) return null;
+      if (!(error instanceof ApiError) || ![401, 403].includes(error.status)) throw error;
+      this.storage.clear();
+      return null;
+    }
+  }
 
   register(email: string, password: string, displayName: string) {
     return this.request<UserResponse>("POST", "/v1/auth/register", {
@@ -293,12 +339,12 @@ export class WoneyClient {
     this.session++;
     this.refreshing = undefined;
     const refreshToken = this.storage.getRefreshToken();
+    this.storage.clear();
     await this.request<void>(
       "POST",
       "/v1/auth/logout",
       refreshToken ? { refresh_token: refreshToken } : {},
     ).catch(() => undefined);
-    this.storage.clear();
   }
 
   logoutAll() {

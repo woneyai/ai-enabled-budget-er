@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Keyboard, Linking, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Keyboard, Linking, ScrollView, Text, TextInput, View } from "react-native";
 import { ApiError, isMfaChallenge, type MfaChallengeResponse, type UserResponse } from "@woney/api-client";
 import { api } from "../api";
+import { KeychainUnavailable } from "../session";
 import { Action, Engraving, Field, Link, Notice, ui, Wordmark } from "../components/Ledger";
 import { PasswordStrength } from "../components/ui";
 import { colors, passwordScore } from "../theme";
@@ -12,7 +13,60 @@ import { failure, outcomeUnknown, useAction, useData } from "./data";
 type Mode = "login" | "register" | "reset";
 type Challenge = MfaChallengeResponse & { deadline: number };
 
-export function AuthScreen({ onSignedIn }: { onSignedIn: (user: UserResponse) => void }) {
+function AuthHeader() {
+  return (
+    <View style={{ backgroundColor: colors.text, paddingHorizontal: 26, paddingTop: 36, paddingBottom: 67, gap: 4 }}>
+      <Wordmark large />
+      <Text style={[ui.body, { color: colors.mint }]}>Money, made clear.</Text>
+      <Engraving />
+    </View>
+  );
+}
+
+function Waiting({ label }: { label: string }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 5_000);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <View style={ui.row} accessible accessibilityState={{ busy: true }} accessibilityLiveRegion="polite">
+      <ActivityIndicator color={colors.accent} />
+      <Text style={[ui.detail, { flex: 1 }]}>{slow ? "Still connecting. This can take about a minute." : label}</Text>
+    </View>
+  );
+}
+
+export type SessionStatus = "checking" | "offline" | "locked" | "signingOut" | "signOutFailed";
+
+export function SessionScreen({ status, onRetry, onSignOut }: {
+  status: SessionStatus; onRetry: () => void; onSignOut: () => void;
+}) {
+  return (
+    <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
+      <AuthHeader />
+      <View style={[ui.sheet, { maxWidth: 460, paddingHorizontal: 24, paddingTop: 31 }]}>
+        {status === "checking" || status === "signingOut" ?
+          <Waiting label={status === "checking" ? "Checking your sign-in…" : "Signing out…"} /> :
+          <>
+            <Text accessibilityRole="header" style={ui.heading}>
+              {status === "signOutFailed" ? "Sign-out incomplete" : "We couldn’t restore your session"}
+            </Text>
+            <Text style={ui.detail} accessibilityLiveRegion="polite">
+              {status === "offline" ? "Check your connection and try again. You can also sign out on this device."
+                : "Unlock your device and try again so Woney can access secure storage."}
+            </Text>
+            <Action label="Try again" onPress={onRetry} />
+            {status === "offline" && <Link label="Sign out" onPress={onSignOut} />}
+          </>}
+      </View>
+    </ScrollView>
+  );
+}
+
+export function AuthScreen({ onSignedIn, onProfileError }: {
+  onSignedIn: (user: UserResponse) => void; onProfileError: () => void;
+}) {
   const [mode, setMode] = useState<Mode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -161,7 +215,14 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: UserResponse) =>
       if (offer && !profile.authenticator_enabled) setWelcome(profile);
       else onSignedIn(profile);
     }, (err) => {
-      if (signedIn) return "Your profile couldn’t load. Please sign in again.";
+      if (err instanceof KeychainUnavailable) {
+        show("login");
+        return "Woney couldn’t save this session. Unlock your device and sign in again.";
+      }
+      if (signedIn) {
+        onProfileError();
+        return "";
+      }
       if (accountCreated) {
         show("login");
         return "Your account was created. Sign in again to request your verification code.";
@@ -198,11 +259,7 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: UserResponse) =>
   return (
     <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" style={{ backgroundColor: colors.card }}
       contentContainerStyle={{ flexGrow: 1 }}>
-      <View style={{ backgroundColor: colors.text, paddingHorizontal: 26, paddingTop: 36, paddingBottom: 67, gap: 4 }}>
-        <Wordmark large />
-        <Text style={[ui.body, { color: colors.mint }]}>Money, made clear.</Text>
-        <Engraving />
-      </View>
+      <AuthHeader />
       <View style={[ui.sheet, { maxWidth: 460, paddingHorizontal: 24, paddingTop: 31 }]}>
         <Text accessibilityRole="header" style={[ui.mast, { fontSize: 31 }]}>{title}</Text>
         {pairing ? (
@@ -230,6 +287,7 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: UserResponse) =>
         ) : (
           <>
             {!reset && <>
+              {options.busy && !options.data && <Waiting label="Checking sign-in options…" />}
               {signupClosed && <Text style={ui.detail}>Woney is in private beta. Sign in with your existing account.</Text>}
               {register && <Text style={ui.detail}>We’ll send you a verification code, then you can add an authenticator app.</Text>}
               {options.data?.providers.filter(p => p.enabled && (p.auth_url || (p.id === "google" && p.client_id)) && ["google", "apple"].includes(p.id)).map(p => (

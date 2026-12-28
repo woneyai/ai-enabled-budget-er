@@ -4,10 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: backend
@@ -21,21 +30,64 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m pytest -q
 
-  web:
+  clients:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: woney
+          POSTGRES_PASSWORD: woney
+          POSTGRES_DB: woney
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U woney" --health-interval 5s
+          --health-timeout 3s --health-retries 10
+    env:
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:18127
+      NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - run: npm install --workspace packages/api-client --workspace apps/web
-      - run: npm run typecheck --workspace packages/api-client
+          node-version: "22.13.0"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: node --experimental-strip-types --test apps/mobile/tests/*.test.mjs
       - run: npm run build --workspace apps/web
+      - run: npx playwright install --with-deps chromium
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install -r backend/requirements.txt
+      - name: Exercise the clients with a disposable database
         env:
-          NEXT_PUBLIC_API_URL: http://localhost:8000
+          WONEY_ENV: development
+          WONEY_DATABASE_URL: postgresql+asyncpg://woney:woney@127.0.0.1:5432/woney
+          WONEY_PUBLIC_APP_URL: http://127.0.0.1:3197
+          WONEY_CORS_ORIGINS: http://127.0.0.1:3197
+          WONEY_OAUTH_REDIRECT_URI: http://127.0.0.1:3197/login/oauth/callback
+          # Local fixtures exercise the consent toggle without a model or a provider key.
+          WONEY_LLM_PROVIDER: presets
+          WONEY_LOCAL_TEST_DB: ephemeral
+        run: |
+          cd backend
+          python -m alembic upgrade head
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 18127 --no-access-log --log-level error &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --retry 15 --retry-delay 1 --retry-connrefused --fail --silent --show-error http://127.0.0.1:18127/healthz >/dev/null
+          cd ..
+          npx playwright test
 
   compose-validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - run: docker compose config -q

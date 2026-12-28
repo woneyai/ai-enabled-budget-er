@@ -5,7 +5,7 @@ This is a release checklist. Production availability, data recovery and provider
 ## 1. Prepare the API and database
 
 - Verify the hosting account, workspace, resource IDs, branch and intended release commit. Rehearse the migration and rollback with an isolated PostgreSQL database. Confirm a restorable backup and access to the original encryption key for existing data.
-- [`render.yaml`](../render.yaml) describes `woney-api` and `woney-db` with the PostgreSQL database and role `ledger`. Review the proposed plans, retention, backup coverage and cost before provisioning. The template specifies free plans. Confirm the real database can retain user data for the required lifetime.
+- [`render.yaml`](../render.yaml) describes the free `woney-api` service using the existing Neon database. The live service tracks main on the Woney fork. Do not sync the original Blueprint. Check that any proposed changes preserve the service, the verified nondefault `import` branch, encryption keys and the AI allowance. Stop on unexpected creation, deletion, rebind or rotation.
 - Build [the Docker image](../backend/Dockerfile) with `backend` as its context. Render supplies `PORT`. If using [Fly](../fly.toml), use the same image, settings and readiness path on port 8000 and configure PostgreSQL separately.
 
 ### API settings
@@ -14,10 +14,10 @@ Keep secrets in the hosting environment. For an existing database preserve the o
 
 | Purpose | Settings |
 |---|---|
-| Runtime | `WONEY_ENV=production`, `WONEY_DEBUG=false`, `WONEY_DATABASE_URL` pointing to the verified PostgreSQL instance. The API and Alembic normalize PostgreSQL URLs and TLS options together. |
-| Secrets | `WONEY_JWT_SECRET` and `WONEY_OPS_TOKEN` must be independent random secrets. The Blueprint requests generated values on creation. Supply `WONEY_DATA_ENCRYPTION_KEY` separately, using a unique Fernet key for a new installation. |
+| Runtime | Use `WONEY_ENV=production`, `WONEY_DEBUG=false`, `WONEY_DATABASE_MODE=neon` and the verified direct connection in `WONEY_NEON_DATABASE_URL`. Check `/healthz` reports the expected 12-character release revision, Neon mode, private beta, paused sign-ups and paused personal uploads. |
+| Secrets | Preserve the deployed `WONEY_JWT_SECRET`, `WONEY_OPS_TOKEN` and `WONEY_DATA_ENCRYPTION_KEY`. The last key is required to read encrypted data. Supply sensitive values privately in the service settings. |
 | Web origin | `WONEY_CORS_ORIGINS` lists approved origins separated by commas. Production rejects `*` and uses only the listed origins, defaulting to `https://woneyai.vercel.app` if omitted. Set `WONEY_PUBLIC_APP_URL` to the canonical HTTPS web origin and `WONEY_OAUTH_REDIRECT_URI` to that origin plus `/login/oauth/callback`. |
-| Transactional email | Set `WONEY_RESEND_API_KEY` and `WONEY_EMAIL_FROM` with a verified sender. Test delivery for login MFA, password reset and deletion confirmation. If delivery fails, a user without an enrolled authenticator may be unable to sign in. |
+| Transactional email | Set `WONEY_EMAIL_PROVIDER=brevo`, `WONEY_BREVO_API_KEY` and `WONEY_BREVO_EMAIL_FROM` with a verified sender. Test delivery to the approved tester. If delivery fails, a user without an enrolled authenticator may be unable to sign in. |
 
 ### Optional providers
 
@@ -52,4 +52,4 @@ After migration, existing linked accounts need a fresh sync. Balances and holdin
 
 The Expo project is `@woneyai/woney`. Verify it with `eas project:info` in `apps/mobile`. Use the preview origins from `eas.json` when bundling. Publish test updates to the separate `expo-go` branch. Open the update’s QR code with a client compatible with the app’s Expo SDK. Check the release on a phone and test sign-in, Activity and sign-out. Review runtime compatibility before shipping any changes to native dependencies.
 
-Keep real financial records out of the temporary free database. Confirm durable storage, recovery and provider access before a public launch.
+Keep the beta limited to synthetic records. The current Neon project has a six-hour restore history. Confirm recovery, access and consent before handling real statements or opening registration.

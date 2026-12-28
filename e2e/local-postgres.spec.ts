@@ -164,6 +164,7 @@ test("local registration, MFA, handoff, demo sync, goals, reports and sign out",
   await expect(page.getByRole("log")).toContainText("18.57");
   await page.getByRole("link", { name: "Account", exact: true }).click();
   const toggle = page.getByRole("switch", { name: "AI assistance" });
+  await expect(toggle, "This isolated test needs the offline presets provider").toBeEnabled();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
