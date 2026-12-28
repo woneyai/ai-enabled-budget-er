@@ -104,6 +104,19 @@ async def test_database_readiness_does_not_block_liveness(client, monkeypatch, s
         assert (await client.head("/healthz")).status_code == 200
 
 
+@pytest.mark.parametrize("value,expected", [
+    ("abcdef0123456789" * 2 + "01234567", "abcdef012345"),
+    ("", None),
+    ("abcdef012345-unexpected-environment-value", None),
+])
+async def test_health_revision_is_only_a_short_git_id(client, monkeypatch, value, expected):
+    monkeypatch.setenv("RENDER_GIT_COMMIT", value)
+    response = await client.get("/healthz")
+    assert response.status_code == 200
+    assert response.json()["revision"] == expected
+    assert "unexpected-environment-value" not in response.text
+
+
 @pytest.mark.parametrize("mode", ["freeze", "verify"])
 async def test_paused_cutover_rejects_api_calls_including_anonymous_and_reads(client, monkeypatch, mode):
     monkeypatch.setattr(get_settings(), "database_mode", mode)
