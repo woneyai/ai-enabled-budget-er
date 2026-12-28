@@ -224,6 +224,8 @@ button:disabled {cursor:default}
 .auth-panel .google-flow .sub {margin:-6px auto 12px;max-width:36ch;line-height:1.5;text-wrap:balance}
 .google-flow .error,.google-flow .muted {margin:0;font-size:.925rem;line-height:1.5;text-wrap:pretty}
 .google-account:not([hidden]) {display:grid;place-items:center;grid-template-columns:minmax(0,1fr);min-height:44px}
+.google-confirmed {display:flex;gap:9px;align-items:center;justify-content:center;min-height:44px;padding:8px 12px;border-radius:24px;color:#123d33;background:#eef6f1;font-size:.95rem;font-weight:600}
+.google-confirmed svg {flex-shrink:0}
 .google-flow .btn {width:100%;min-height:48px;font-size:1rem;font-weight:650;line-height:1.35}
 .google-flow .btn:disabled {opacity:1;background:#50504d;cursor:progress}
 .google-back {display:inline-flex;align-self:center;align-items:center;justify-content:center;min-height:44px;padding:0 12px;font-size:.925rem}
