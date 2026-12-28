@@ -20,7 +20,7 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://ledger-api-ayer.onrender.com",
+        "EXPO_PUBLIC_API_URL": "https://woney-api.onrender.com",
         "EXPO_PUBLIC_WEB_URL": "https://woneyai.vercel.app"
       }
     },
@@ -28,7 +28,7 @@
       "channel": "production",
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://ledger-api-ayer.onrender.com",
+        "EXPO_PUBLIC_API_URL": "https://woney-api.onrender.com",
         "EXPO_PUBLIC_WEB_URL": "https://woneyai.vercel.app"
       }
     }
