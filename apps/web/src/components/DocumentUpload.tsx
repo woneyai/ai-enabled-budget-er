@@ -114,7 +114,7 @@ export function DocumentUpload({
   return (
     <form onSubmit={submit} className="upload">
       <h2>{preview ? "Review transactions" : sampleOnly ? "Sample chequing statement" : "Upload documents"}</h2>
-      {sampleOnly && !preview && <p>Review ten fictional Canadian transactions and choose which to import. Personal PDF and CSV uploads are paused while storage is temporary.</p>}
+      {sampleOnly && !preview && <p>Review ten fictional Canadian transactions and choose which to import. Personal PDF and CSV uploads are paused during the private beta.</p>}
       <fieldset disabled={sampleOnly || busy || !!preview} hidden={sampleOnly || !!preview}>
         <p>
           Choose a text PDF or CSV up to 5 MB. For scans and password-protected files, export a CSV from

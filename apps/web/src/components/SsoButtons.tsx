@@ -4,6 +4,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useState } from "react";
 import type { OAuthProvider } from "@woney/api-client";
 import { ENTER_EASE } from "@/components/MotionEnter";
+import { SignInWait } from "@/components/SignInOptions";
 
 const PENDING_KEY = "woney.pendingSignIn";
 export type OAuthIntent = "login" | "signup";
@@ -147,8 +148,10 @@ export function SsoButtons({ providers, intent = "login", loading = false, mobil
 
   if (loading && !enabled.length) {
     return (
-      <div className="sso-row" aria-busy="true" role="status">
-        <span className="sso-btn sso-btn-skeleton">Checking sign-in options…</span>
+      <div className="sso-row">
+        <span className="sso-btn sso-btn-skeleton">
+          <SignInWait label="Checking sign-in options…" />
+        </span>
       </div>
     );
   }
