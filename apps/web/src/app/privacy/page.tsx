@@ -7,7 +7,7 @@ export default function Privacy() {
     <Wordmark/><h1>Privacy in Woney</h1>
     <p>Woney stores profile information and the financial records you connect or import. Members of a household share its accounts, transactions, budgets and goals.</p>
     <h2>Private beta</h2>
-    <p>Use only the sample bank and sample statement. Bank linking and personal uploads are paused. Previewing a statement does not save transactions. Importing adds the selected rows to your household. Test storage is temporary and records may be lost.</p>
+    <p>Use only the sample bank and sample statement. Bank linking and personal uploads are paused. Previewing a statement does not save transactions. Importing adds the selected rows to your household. Keep your own financial records outside the beta.</p>
     <h2>Assistant and privacy</h2>
     <p>AI chat is off by default. Turn it on or off in Account. Filters, charts and budgets work without AI.</p>
     <p>Woney interprets your question and calculates the figures on its server. With your permission, OpenAI receives a question type, general patterns and placeholders. Woney fills in names and numbers after the reply returns. The model does not receive your original question, statements, account names, merchant names, dates or exact amounts. Patterns can still reveal habits, and generated answers can be wrong.</p>
