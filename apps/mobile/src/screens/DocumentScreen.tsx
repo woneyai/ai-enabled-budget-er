@@ -118,7 +118,7 @@ export function DocumentScreen(props: Props) {
       ) : !preview && sample ? (
         <View style={ui.form}>
           <Text style={ui.heading}>Sample chequing</Text>
-          <Text style={ui.detail}>Explore ten fictional Canadian transactions. Personal PDF and CSV uploads are paused while storage is temporary.</Text>
+          <Text style={ui.detail}>Explore ten fictional Canadian transactions. Personal PDF and CSV uploads are paused during the private beta.</Text>
           <Action label="Preview statement" onPress={review} disabled={action.busy} busy={action.busy} />
         </View>
       ) : !preview ? (
