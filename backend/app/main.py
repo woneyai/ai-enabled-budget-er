@@ -1,4 +1,6 @@
 import asyncio
+import os
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -107,7 +109,10 @@ async def safe_validation_error(request, exc: RequestValidationError):
 async def healthz() -> dict:
     """Bounded readiness probe, including database connectivity."""
     s = get_settings()
+    # Only expose the public Git revision, never arbitrary environment text.
+    revision = os.getenv("RENDER_GIT_COMMIT", "")
     flags = {
+        "revision": revision[:12] if re.fullmatch(r"[0-9a-f]{40}", revision) else None,
         "database_paused": s.database_paused,
         "database_mode": s.database_mode,
         "private_beta": s.public_beta,
