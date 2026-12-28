@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { isMfaChallenge } from "@woney/api-client";
 import { AuthBrand } from "@/components/AuthBrand";
 import { FadeIn } from "@/components/MotionEnter";
+import { SignInWait } from "@/components/SignInOptions";
 import { api } from "@/lib/api";
 import { authErrorMessage, getApiStatus } from "@/lib/errors";
 import { mfaChallengeHref } from "@/lib/mfaChallenge";
@@ -39,7 +40,7 @@ export default function GooglePage() {
       if (active) setError("Google sign-in couldn’t load. Check your connection and try again, or sign in with email.");
       active = false;
     };
-    const timeout = window.setTimeout(fail, 30_000);
+    let timeout: number | undefined;
 
     async function finish({ credential }: { credential?: string }) {
       if (!active || submitted) return;
@@ -62,7 +63,6 @@ export default function GooglePage() {
       const options = await api.listOAuthProviders();
       if (!active) return;
       if (intent === "signup" && options.email_signup_available === false) {
-        window.clearTimeout(timeout);
         setError("New registrations are paused during the private beta.");
         return;
       }
@@ -90,6 +90,8 @@ export default function GooglePage() {
           fail();
         }
       };
+      // Only time the external script here. The API bounds its own startup.
+      timeout = window.setTimeout(fail, 20_000);
       document.head.appendChild(script);
     }
 
@@ -111,7 +113,9 @@ export default function GooglePage() {
             <p className="sub">{mobile
               ? "Continue only if you started this sign-in on your phone. You’ll get a pairing code for the Woney app."
               : "Choose your Google account, then verify your sign-in with a code."}</p>
-            {!error && (!ready || busy) && <p role="status" className="muted">{busy ? "Verifying…" : "Preparing Google sign-in…"}</p>}
+            {!error && (!ready || busy) && <p className="muted">{busy
+              ? <span role="status">Verifying…</span>
+              : <SignInWait label="Preparing Google sign-in…" />}</p>}
             <div ref={button} hidden={!!error || busy} />
             {error && <p className="error" role="alert">{error}</p>}
             <p className="alt">
