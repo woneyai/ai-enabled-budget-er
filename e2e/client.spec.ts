@@ -72,3 +72,108 @@ test("a network timeout stops a pending request and does not resubmit a write", 
   await expect(client.correctTransaction("sample", "food")).rejects.toMatchObject({status:408, detail:"Outcome unknown"});
   expect(requests).toBe(2);
 });
+
+test("only a transient cold read retries, sharing its deadline", async () => {
+  const signals: (AbortSignal | null | undefined)[] = [];
+  const client = new WoneyClient("http://127.0.0.1");
+  globalThis.fetch = async (_, init) => {
+    signals.push(init?.signal);
+    if (signals.length === 2) return Response.json({ providers: [] });
+    return Response.json({}, { status: 503 });
+  };
+  await expect(client.listOAuthProviders()).resolves.toEqual({ providers: [] });
+  expect(signals).toHaveLength(2);
+  expect(signals[0]).toBe(signals[1]);
+  await expect(client.me()).rejects.toMatchObject({ status: 503 });
+  expect(signals).toHaveLength(3);
+});
+
+test("a dropped cold read retries once while backoff instructions and writes are respected", async () => {
+  let calls = 0;
+  const client = new WoneyClient("http://127.0.0.1");
+  globalThis.fetch = async () => {
+    calls++;
+    throw new TypeError("Offline");
+  };
+  await expect(client.me()).rejects.toThrow("Offline");
+  expect(calls).toBe(2);
+  await expect(client.googleSignInNonce()).rejects.toThrow("Offline");
+  expect(calls).toBe(3);
+  globalThis.fetch = async () => {
+    calls++;
+    return Response.json({}, { status: 503, headers: { "Retry-After": "5" } });
+  };
+  await expect(client.me()).rejects.toMatchObject({ status: 503 });
+  expect(calls).toBe(4);
+});
+
+function savedSession() {
+  const storage = new MemoryTokenStorage();
+  storage.setTokens({ access_token: "", refresh_token: "saved", token_type: "bearer" });
+  return { storage, client: new WoneyClient("http://127.0.0.1", storage) };
+}
+
+test("resume avoids signed-out traffic and shares one refresh between simultaneous launches", async () => {
+  const { storage, client } = savedSession();
+  let rotations = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/refresh")) {
+      rotations++;
+      expect(init?.method).toBe("POST");
+      return Response.json({ access_token: "access", refresh_token: "rotated" });
+    }
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access");
+    return Response.json({ id: "example" });
+  };
+  await expect(new WoneyClient("http://127.0.0.1").restoreSession()).resolves.toBeNull();
+  const results = await Promise.all([client.restoreSession(), client.restoreSession()]);
+  expect(results.map(r => r?.id)).toEqual(["example", "example"]);
+  expect(rotations).toBe(1);
+  expect(storage.getRefreshToken()).toBe("rotated");
+});
+
+test("a temporary failure preserves credentials without automatically replaying refresh", async () => {
+  const { storage, client } = savedSession();
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return Response.json({}, { status: 503 });
+  };
+  await expect(client.restoreSession()).rejects.toMatchObject({ status: 503 });
+  expect(calls).toBe(1);
+  expect(storage.getRefreshToken()).toBe("saved");
+});
+
+test("a denied profile after rotation clears credentials without a second rotation", async () => {
+  const { storage, client } = savedSession();
+  let calls = 0;
+  globalThis.fetch = async () => {
+    if (++calls === 1) return Response.json({ access_token: "access", refresh_token: "rotated" });
+    return Response.json({}, { status: 401 });
+  };
+  await expect(client.restoreSession()).resolves.toBeNull();
+  expect(calls).toBe(2);
+  expect(storage.getRefreshToken()).toBeNull();
+  expect(storage.getAccessToken()).toBeNull();
+});
+
+test("sign-out clears synchronously and late requests cannot touch a different login", async () => {
+  const { storage, client } = savedSession();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  globalThis.fetch = async url => {
+    if (String(url).endsWith("/login")) return Response.json({ access_token: "new", refresh_token: "next" });
+    await pending;
+    if (String(url).endsWith("/logout")) return new Response(null, { status: 204 });
+    return Response.json({ access_token: "stale", refresh_token: "old" });
+  };
+  const restore = client.restoreSession();
+  const logout = client.logout();
+  expect(storage.getRefreshToken()).toBeNull();
+  await client.login("demo@example.com", "fixture");
+  release();
+  await logout;
+  await expect(restore).resolves.toBeNull();
+  expect(storage.getAccessToken()).toBe("new");
+  expect(storage.getRefreshToken()).toBe("next");
+});

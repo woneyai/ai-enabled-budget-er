@@ -100,6 +100,66 @@ test("closed signup leaves existing sign-in available and hides unconfigured pro
   expect(state.sdk).toBe(0);
 });
 
+test("Google pairing survives a 40-second cold start on a narrow phone", async ({ page, baseURL }) => {
+  const state = await fixture(page, baseURL!);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.clock.install();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/v1/auth/oauth/providers", async route => {
+    await pending;
+    await route.fallback();
+  });
+  const requested = page.waitForRequest("**/v1/auth/oauth/providers");
+  await page.goto("/login/google?mobile=1&intent=login");
+  await requested;
+  await page.clock.fastForward(40_000);
+  await expect(page.getByRole("status")).toContainText("Still connecting");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  release();
+  await expect(page.getByRole("button", { name: "Synthetic provider" })).toBeVisible();
+  expect(state.sdk).toBe(1);
+  expect(state.external + state.google).toBe(0);
+});
+
+test("sign-in options recover in place after a failed cold start without losing email", async ({ page, baseURL }, testInfo) => {
+  const state = await fixture(page, baseURL!);
+  state.open = false;
+  await page.setViewportSize({ width: 350, height: 750 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  let attempts = 0;
+  await page.route("**/v1/auth/oauth/providers", route => ++attempts <= 2
+    ? route.fulfill({ status: 503, json: {} }) : route.fallback());
+  await page.goto("/login");
+  await page.getByLabel("Email", { exact: true }).fill("maple@example.com");
+  const retry = page.getByRole("button", { name: "Retry sign-in options" });
+  await expect(retry).toBeVisible();
+  expect(attempts).toBe(2);
+  await expect(page.getByRole("link", { name: "Create account" })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  if (process.env.WONEY_QA_PREVIEW) await page.screenshot({ path: testInfo.outputPath("retry.png") });
+  await retry.press("Enter");
+  await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible();
+  await expect(page.getByLabel("Email", { exact: true })).toHaveValue("maple@example.com");
+  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+  expect(attempts).toBe(3);
+  expect(state.google + state.external).toBe(0);
+});
+
+test("an unavailable registration check can be retried without allowing a signup", async ({ page, baseURL }) => {
+  const state = await fixture(page, baseURL!);
+  state.open = false;
+  await page.route("**/v1/auth/oauth/providers", route => route.fulfill({ json: [] }), { times: 1 });
+  await page.goto("/register");
+  await page.getByLabel("Full name").fill("Maple");
+  await page.locator("#email").fill("maple@example.com");
+  await page.locator("#password").fill(randomUUID() + "Z9!");
+  await expect(page.getByRole("button", { name: "Create account" })).toBeDisabled();
+  await page.getByRole("button", { name: "Retry sign-in options" }).click();
+  await expect(page.getByRole("heading", { name: "Private beta" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create account" })).toHaveCount(0);
+});
+
 test("registration verifies email, then enrolls an authenticator locally and protects recovery codes", async ({ page, baseURL }) => {
   const state = await fixture(page, baseURL!);
   await page.setViewportSize({ width: 350, height: 785 });
