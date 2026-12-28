@@ -56,13 +56,20 @@ test("split, move, merge, undo and save a labeled plan exactly once", async ({ p
   await button("25%").click();
   await expect(flow(/Edit Dining/)).toContainText("318.75");
   await expect(flow(/Edit Takeout/)).toContainText("106.25");
-  const rows = dialog.locator("figure button");
-  const ends = dialog.locator("figure svg g rect");
-  for (let i = 0; i < await rows.count(); i++) {
-    const row = (await rows.nth(i).boundingBox())!;
-    const end = (await ends.nth(i).boundingBox())!;
-    expect(Math.abs((row.y + row.height / 2) - (end.y + end.height / 2))).toBeLessThan(1);
-  }
+  // The split adds a row and resizes the diagram. Measure both columns in
+  // one layout pass so the two coordinates never come from different frames.
+  const figure = dialog.locator("figure");
+  await expect(figure.locator("button")).toHaveCount(9);
+  await expect.poll(() => figure.evaluate(chart => {
+    const rows = Array.from(chart.querySelectorAll("button"));
+    const ends = chart.querySelectorAll("svg g rect");
+    if (rows.length !== 9 || ends.length !== rows.length) return Infinity;
+    const center = (node: Element) => {
+      const box = node.getBoundingClientRect();
+      return box.y + box.height / 2;
+    };
+    return Math.max(...rows.map((row, i) => Math.abs(center(row) - center(ends[i]))));
+  }), { timeout: 3000 }).toBeLessThan(1);
   await capture("split");
   await button("Split allocation").click();
   await button("Move").click();
