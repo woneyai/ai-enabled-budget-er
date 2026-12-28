@@ -3,10 +3,11 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
-import { isMfaChallenge, type OAuthProvider } from "@woney/api-client";
+import { isMfaChallenge } from "@woney/api-client";
 import { AuthBrand } from "@/components/AuthBrand";
 import { AuthAlert, FadeIn } from "@/components/MotionEnter";
 import { SsoButtons } from "@/components/SsoButtons";
+import { SignInRetry, useSignInOptions } from "@/components/SignInOptions";
 import { afterSignIn } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
 import { kickoffBankSync } from "@/lib/bankSync";
@@ -19,29 +20,11 @@ function LoginInner() {
   const via = params.get("mobile");
   const mobile = via === "google" || via === "apple";
   const signup = params.get("intent") === "signup";
-  const [open, setOpen] = useState<boolean>();
+  const { open, providers, loading: ssoLoading, failed, retry } = useSignInOptions();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [providers, setProviders] = useState<OAuthProvider[]>([]);
-  const [ssoLoading, setSsoLoading] = useState(true);
-  const [ssoNote, setSsoNote] = useState<string | null>(null);
-
-  useEffect(() => {
-    api
-      .listOAuthProviders()
-      .then((r) => {
-        setOpen(r.email_signup_available !== false);
-        setProviders(r.providers);
-        setSsoNote(null);
-      })
-      .catch(() => {
-        setProviders([]);
-        setSsoNote("Sign-in providers unavailable. Check your connection and try again.");
-      })
-      .finally(() => setSsoLoading(false));
-  }, []);
 
   useEffect(() => {
     const fromQuery = params.get("error")?.trim();
@@ -84,7 +67,7 @@ function LoginInner() {
           <section className="auth-panel">
             <FadeIn y={10} className="auth-card">
               <h1>Sign in to the app</h1>
-              {closed || (!ssoLoading && !matching.length) ? (
+              {failed ? <SignInRetry retry={retry} /> : closed || (!ssoLoading && !matching.length) ? (
                 <p role="alert" className="sub">
                   {closed ? "New registrations are paused during the private beta."
                     : "This sign-in method is unavailable. Return to the app and sign in with email."}
@@ -116,8 +99,8 @@ function LoginInner() {
             <p className="sub">{open === false
               ? "Woney is in private beta. Sign in with your existing account."
               : "Sign in to your Woney account"}</p>
-            <SsoButtons providers={providers} intent="login" loading={ssoLoading} disabled={busy} />
-            {ssoNote && !providers.length && !ssoLoading && <p className="muted">{ssoNote}</p>}
+            {failed ? <SignInRetry retry={retry} disabled={busy} /> :
+              <SsoButtons providers={providers} intent="login" loading={ssoLoading} disabled={busy} />}
             <form onSubmit={submitLogin}>
               <div className="field">
                 <label htmlFor="email">Email</label>
