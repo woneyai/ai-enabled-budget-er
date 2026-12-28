@@ -5,8 +5,8 @@ Recover the existing service and verify its data before changing names or routin
 ## Locate the deployment
 
 1. Verify the Render account, workspace, service ID, database ID, linked repository, branch and deployed commit. Compare the service's database reference with the original instance. Keep connection strings, keys, login codes and user data out of tickets and logs.
-2. Check the service events, deploy logs, database status, plan, expiration and available backups. The Blueprint names are `woney-api` and `woney-db`. The original PostgreSQL database and role are both `ledger`. A display rename does not require changing either.
-3. Check the exact HTTPS address assigned to the service. The mobile preview and production profiles currently reference `https://ledger-api-ayer.onrender.com` and `https://woneyai.vercel.app`. Treat both as configuration to verify before a build.
+2. Check the service events, deploy logs, database status, plan and recovery history. The current service uses an existing Neon branch. Keep the original Render database and its Blueprint separate. Switching back to the snapshot would lose later writes and could reset the AI allowance.
+3. Confirm the mobile preview and production profiles reference `https://woney-api.onrender.com` and `https://woneyai.vercel.app`. Verify the deployed short commit ID in the API health response.
 
 ## Diagnose without changing data
 

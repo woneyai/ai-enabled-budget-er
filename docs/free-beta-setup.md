@@ -6,12 +6,14 @@ Keep registration, personal uploads and bank links closed. Verify the Woney acco
 
 1. In [Brevo](https://onboarding.brevo.com/account/register), select Free and use a mailbox dedicated to Woney. Under **Settings → Senders, Domains, IPs → Senders**, add Woney and verify the sender in its mailbox. Confirm transactional sending is active. An unauthenticated domain may lead to [a rewritten sender address](https://help.brevo.com/hc/en-us/articles/14925263522578-Comply-with-Gmail-Yahoo-and-Microsoft-s-requirements-for-email-senders).
 2. Under **Settings → Transactional emails → Retention rules**, select **Never store previews**. Avoid click tracking for password resets. Under **Settings → SMTP & API → API Keys & MCP**, create a [restricted key](https://help.brevo.com/hc/en-us/articles/209467485-Create-and-manage-your-API-keys) for transactional email sending.
-3. In the Render service **woney-api → Environment**, add `WONEY_BREVO_API_KEY` privately and set `WONEY_BREVO_EMAIL_FROM` to the verified mailbox address. The display name defaults to Woney. Keep the Resend key and sender unchanged. These values belong only on the server.
+3. In the Render service **woney-api → Environment**, add `WONEY_BREVO_API_KEY` privately and set `WONEY_BREVO_EMAIL_FROM` to the verified mailbox address. The display name defaults to Woney. These values belong only on the server.
 4. When ready to test, set `WONEY_EMAIL_PROVIDER=brevo` and deploy. Check `/healthz` for `email_provider=brevo`, `email_configured=true` and `email_signup_available=false`. Configuration does not prove delivery.
 5. Use the approved existing email-MFA account at [sign-in](https://woneyai.vercel.app/login). Confirm delivery in the inbox and provider log. Enter the code privately in Woney. A user already enrolled in an authenticator must use it. Keep MFA enabled.
-6. If verification fails, set `WONEY_EMAIL_PROVIDER=resend` and deploy to return to the original test sender. The application never retries a message using a second provider.
+6. If verification fails, check Brevo delivery status and the last known working deploy. The application never retries a message using a second provider. Keep unused sender credentials out of the service once delivery and rollback are verified.
 
 ## PostgreSQL move
+
+The hosted beta has completed this migration. Its verified branch is `import`. The steps below document the original cutover for reference. Keep the live database in `neon` mode and avoid rerunning the import.
 
 Use the [Neon Import Data Assistant](https://neon.com/docs/import/import-data-assistant) in the authorized **Woney Free** organization. This procedure uses the original Render database for read-only comparison. Keep the original service, database, encryption key, JWT and operations secrets intact. Keep the original `WONEY_DATABASE_URL` managed by the Render Blueprint. Deploy each mode separately and wait for the live version to match before the next step.
 

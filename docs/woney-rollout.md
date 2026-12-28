@@ -2,7 +2,7 @@
 
 ## Recommendation
 
-Use synthetic records, PDF or CSV imports and local filters for the first round of testing. This costs **$0 in new subscriptions**. Move the database off Render’s expiring free tier before trusting it with real statements. Verify backups and restore capability, household access, data deletion and the live provider configuration first.
+Keep the hosted private beta on synthetic bank activity, sample statements and local filters. Use fixtures for model testing at zero cost. The live beta uses Neon Free with a six-hour recovery window. Real uploads and bank connections remain paused. The options below are for future planning.
 
 The smallest always-on personal pilot described below is **US$13.30 per month** for Render with 1 GB of billable database storage, before taxes and overages. With 1,000 optional Haiku requests at the illustrative token sizes below, that becomes about **US$13.38 per month**. This assumes an eligible free Plaid trial, an existing email domain, free personal web hosting and usage within the other free tiers. The commercial web hosting example adds US$20 per month. Confirm all prices in the billing console before purchase. No subscriptions are included with the source code.
 
@@ -31,7 +31,7 @@ Woney puts the monthly budget and longer-term goals under one Plan entry. They s
 
 ## Live checklist
 
-1. Deploy the API with the updated requirements and migrations, then deploy the matching site and mobile client. Confirm the [health response](https://ledger-api-ayer.onrender.com/healthz) includes both bank modes and verify the deployment revision. A mode reports configuration only.
+1. Deploy the API with the updated requirements and migrations, then deploy the matching site and mobile client. Confirm the [health response](https://woney-api.onrender.com/healthz) includes both bank modes and verify the deployment revision. A mode reports configuration only.
 2. Use a disposable household and enable email verification. Run the [statement review](statement-imports.md) with synthetic activity. Re-import the same file and check that only new rows are selectable.
 3. For Plaid, confirm a production entitlement for the institution and Transactions. In the API service, set WONEY_PLAID_CLIENT_ID, WONEY_PLAID_SECRET and WONEY_PLAID_ENV=production using the matching environment. Set WONEY_PLAID_COUNTRY_CODES=CA and WONEY_PLAID_PRODUCTS=transactions. Register any redirect URI required by the institution. For Flinks, follow the [instance configuration](statement-imports.md#provider-checks). Keep all secrets in the service settings.
 4. Before a real link, verify the destination account and household. The account owner completes bank consent and MFA inside the provider. Compare account names, currencies, dated balances and a few signed transactions with the bank’s records. Refresh twice and check duplicate counts, then try reconnect and removal.
