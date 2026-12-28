@@ -6,7 +6,8 @@ const identityScript = "https://accounts.google.com/gsi/client";
 // Exercise provider handoffs without opening real sign-in pages, sending mail
 // or collecting any user details. The identity SDK fixture validates its setup.
 async function fixture(page: Page, baseURL: string) {
-  const state = { apple: false, open: true, totp: false, google: 0, handoff: 0, activation: 0, sdk: 0, external: 0 };
+  const state = { apple: false, open: true, totp: false, google: 0, handoff: 0, activation: 0, sdk: 0, external: 0,
+    silentButton: false, skipPrompt: false };
   const client = "test.apps.googleusercontent.com";
   const serverNonce = randomUUID();
   const appleState = "apple:" + randomUUID();
@@ -36,12 +37,22 @@ async function fixture(page: Page, baseURL: string) {
         let config;
         window.google = { accounts: { id: {
           initialize(options) { config = options; },
-          renderButton(host) {
-            if (config.nonce !== "${serverNonce}" || config.client_id !== "${client}" || config.ux_mode !== "popup") return;
+          renderButton(host, options) {
+            if (config.nonce !== "${serverNonce}" || config.client_id !== "${client}" || config.ux_mode !== "popup" || !config.use_fedcm_for_button) return;
             const button = document.createElement("button");
             button.textContent = "Synthetic provider";
-            button.onclick = () => config.callback({ credential: crypto.randomUUID() });
+            button.style.width = options.width + "px";
+            button.onclick = () => {
+              options.click_listener();
+              if (!${state.silentButton}) config.callback({ credential: crypto.randomUUID() });
+            };
             host.appendChild(button);
+          },
+          prompt(notify) {
+            if (${state.skipPrompt}) return notify({ isSkippedMoment: () => true });
+            const response = { credential: crypto.randomUUID() };
+            config.callback(response);
+            config.callback(response);
           }
         } } };
       ` });
@@ -218,6 +229,68 @@ test("mobile Google pairing is issued once without any secrets in navigation", a
   await expect(page.locator("main").getByRole("alert")).toBeVisible();
   expect(state.handoff).toBe(1);
   expect(state.google).toBe(1);
+});
+
+test("a silent Google window gives feedback and Continue can finish once without reloading", async ({ page, baseURL }) => {
+  const state = await fixture(page, baseURL!);
+  state.silentButton = true;
+  await page.clock.install();
+  await page.goto("/login/google?intent=login");
+  await expect(page.getByText("Start again", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Synthetic provider" }).click();
+  await expect(page.getByRole("status")).toHaveText("Waiting for Google…");
+  await page.clock.fastForward(8_100);
+  await expect(page.getByRole("status")).toContainText("Allow pop-ups");
+  const proceed = page.getByRole("button", { name: "Continue", exact: true });
+  await proceed.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL("/login/mfa");
+  expect(state.google).toBe(1);
+  expect(state.sdk).toBe(1);
+  expect(state.external).toBe(0);
+});
+
+test("a dismissed Google prompt keeps the account button usable and preserves mobile intent", async ({ page, baseURL }) => {
+  const state = await fixture(page, baseURL!);
+  state.skipPrompt = true;
+  await page.goto("/login/google?mobile=1&intent=login");
+  const account = page.getByRole("button", { name: "Synthetic provider" });
+  const proceed = page.getByRole("button", { name: "Continue", exact: true });
+  const back = page.getByRole("link", { name: "Back to sign in" });
+  await expect(back).toHaveAttribute("href", "/login?mobile=google&intent=login");
+  for (const width of [1493, 320, 390]) {
+    await page.setViewportSize({ width, height: 810 });
+    await expect.poll(async () => {
+      const [a, b, c] = await Promise.all([account.boundingBox(), proceed.boundingBox(), back.boundingBox()]);
+      return !!a && !!b && !!c && Math.abs(a.x - b.x) <= 1 && Math.abs(a.width - b.width) <= 1 &&
+        Math.abs(c.x + c.width / 2 - (b.x + b.width / 2)) <= 1 && b.height >= 44 && c.height >= 44 &&
+        b.x >= 0 && b.x + b.width <= width;
+    }).toBe(true);
+  }
+  await proceed.click();
+  await expect(page.getByRole("status")).toContainText("No Google prompt");
+  expect(state.google).toBe(0);
+  await account.click();
+  await expect(page).toHaveURL("/login/pair");
+  await expect(page.getByLabel("Pairing code", { exact: true })).toBeVisible();
+  expect(state.handoff).toBe(1);
+});
+
+test("Google credential failure offers an explicit fresh attempt and closed signup stays closed", async ({ page, baseURL }) => {
+  const state = await fixture(page, baseURL!);
+  await page.route("**/oauth/google/id-token", route => route.fulfill({ status: 401, json: {} }), { times: 1 });
+  await page.goto("/login/google");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.locator("main").getByRole("alert")).toBeVisible();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByRole("button", { name: "Synthetic provider" }).click();
+  await expect(page).toHaveURL("/login/mfa");
+  expect(state.sdk).toBe(2);
+  state.open = false;
+  await page.goto("/login/google?intent=signup");
+  await expect(page.locator("main").getByRole("alert")).toContainText("paused");
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
+  expect(state.sdk).toBe(2);
 });
 
 test("Apple form POST resolves in the original tab and hands off to phone verification", async ({ page, baseURL }) => {
