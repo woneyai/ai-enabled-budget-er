@@ -8,6 +8,7 @@ import { suggestedCategory, type GoalResponse, type TransactionResponse } from "
 import { colors, money } from "../theme";
 import { dayLabel } from "../mobile";
 import { CategoryIcon } from "./ui";
+import brand from "../../../brand/woney.json";
 
 export const serif = Platform.OS === "ios" ? "Georgia" : "serif";
 export const ui = StyleSheet.create({
@@ -34,14 +35,14 @@ export const ui = StyleSheet.create({
 });
 
 export function Wordmark({ large = false }: { large?: boolean }) {
-  const color = large ? colors.card : colors.text;
+  const color = large ? brand.paper : brand.ink;
+  const width = large ? 186 : 104;
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: large ? 10 : 5 }}>
-      <Svg width={large ? 49 : 28} height={large ? 41 : 24} accessible={false} viewBox="0 0 44 36">
-        <Path d="M1 6c8-5 13 2 17 10L23 6l7 13L37 3h6L30 32l-8-14-7 14L1 6Z" fill={color} />
-        <Path d="M2 11c8-6 12 7 18 10s9-1 12-3l7-4" stroke={large ? colors.text : colors.sand} strokeWidth={1.7} fill="none" />
+    <View accessible accessibilityRole="image" accessibilityLabel="Woney">
+      <Svg width={width} height={width * 34 / 132} accessible={false} viewBox={brand.viewBox}>
+        <Path d={brand.mark} transform={brand.markTransform} fill={color} />
+        <Path d={brand.letters} fill={color} />
       </Svg>
-      <Text style={{ fontFamily: serif, color, fontSize: large ? 45 : 25, letterSpacing: -0.9 }}>Woney</Text>
     </View>
   );
 }

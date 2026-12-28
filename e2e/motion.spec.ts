@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import brand from "../apps/brand/woney.json";
 
 for (const width of [1440, 390]) {
   test(`homepage motion and photo-free sign-in at ${width}px`, async ({ page, baseURL }) => {
@@ -17,6 +18,10 @@ for (const width of [1440, 390]) {
     });
 
     await page.goto("/");
+    const logo = page.getByRole("link", { name: "Woney home", exact: true }).first();
+    await expect(logo).toBeVisible();
+    await expect(logo.locator("path").first()).toHaveAttribute("d", brand.mark);
+    await expect(logo.locator("path").last()).toHaveAttribute("d", brand.letters);
     const scene = page.locator(".cover svg.mint-scene, .cover .mint-scene svg");
     const control = page.locator("button.motion-control");
     const states = () => page.evaluate(() => {
@@ -52,6 +57,7 @@ for (const width of [1440, 390]) {
     await page.goto("/login");
     expect((await providers).ok()).toBe(true);
     await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
+    await expect(logo.locator("svg")).toHaveAttribute("viewBox", brand.viewBox);
     expect(photos).toEqual([]);
   });
 }

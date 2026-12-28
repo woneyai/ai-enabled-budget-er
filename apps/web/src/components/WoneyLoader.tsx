@@ -8,6 +8,7 @@ import {
   useSpring,
 } from "motion/react";
 import { useState, useEffect, useRef } from "react";
+import { WoneyLogo } from "./Wordmark";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const REST_X = 50;
@@ -130,7 +131,7 @@ export function WoneyLoader({ label = "Loading" }: { label?: string }) {
             }
             whileHover={reduce ? undefined : { scale: 1.03 }}
           >
-            Woney
+            <WoneyLogo />
           </motion.span>
 
           <div

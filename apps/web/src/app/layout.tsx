@@ -13,10 +13,12 @@ export const metadata: Metadata = {
     title: "Woney | Canadian personal finance",
     description: "Track accounts, understand spending and set savings goals across currencies.",
     type: "website", locale: "en_CA",
+    images: [{ url: "https://woneyai.vercel.app/brand/woney-share.png", width: 1200, height: 630, alt: "Woney" }],
   },
   description: "Canadian personal finance with clear categorization and calm planning.",
   icons: {
     icon: [
+      { url: "/brand/woney-favicon-16.png", sizes: "16x16", type: "image/png" },
       { url: "/brand/woney-favicon-32.png", sizes: "32x32", type: "image/png" },
       { url: "/brand/woney-favicon-48.png", sizes: "48x48", type: "image/png" },
       { url: "/brand/woney-favicon-512.png", sizes: "512x512", type: "image/png" },

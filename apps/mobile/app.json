@@ -18,7 +18,7 @@
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#22221F"
+      "backgroundColor": "#181817"
     },
     "ios": {
       "bundleIdentifier": "ai.woney.app",
@@ -30,7 +30,7 @@
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#22221F"
+        "backgroundColor": "#181817"
       }
     },
     "extra": {
