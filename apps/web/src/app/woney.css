@@ -219,6 +219,15 @@ button:disabled {cursor:default}
 .btn.btn-primary:hover:not(:disabled) {background:var(--accent-hover);color:var(--accent-contrast)}
 .auth .btn.btn-primary {color:white;background:#1d1d1b}
 .auth .btn.btn-primary:hover:not(:disabled) {color:white;background:#181817}
+.auth-panel .google-card {display:grid;place-items:center}
+.google-flow {width:min(100%,400px);min-width:0;text-align:center;display:flex;flex-direction:column;gap:16px}
+.auth-panel .google-flow .sub {margin:-6px auto 12px;max-width:36ch;line-height:1.5;text-wrap:balance}
+.google-flow .error,.google-flow .muted {margin:0;font-size:.925rem;line-height:1.5;text-wrap:pretty}
+.google-account:not([hidden]) {display:grid;place-items:center;grid-template-columns:minmax(0,1fr);min-height:44px}
+.google-flow .btn {width:100%;min-height:48px;font-size:1rem;font-weight:650;line-height:1.35}
+.google-flow .btn:disabled {opacity:1;background:#50504d;cursor:progress}
+.google-back {display:inline-flex;align-self:center;align-items:center;justify-content:center;min-height:44px;padding:0 12px;font-size:.925rem}
+.google-flow :is(.btn,.google-back):focus-visible {outline:2px solid var(--auth-ink);outline-offset:4px}
 .app-frame {grid-template-columns:clamp(210px,18vw,264px) minmax(0,1fr)}
 .app-frame .app-nav {background:var(--nav-bg);border-color:var(--border);padding:32px 18px 24px;gap:38px;overflow-y:auto}
 .app-nav .wordmark {padding-inline:12px;font-size:2rem;min-height:44px}
