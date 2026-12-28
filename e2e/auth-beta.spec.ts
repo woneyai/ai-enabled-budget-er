@@ -38,7 +38,7 @@ async function fixture(page: Page, baseURL: string) {
         window.google = { accounts: { id: {
           initialize(options) { config = options; },
           renderButton(host, options) {
-            if (config.nonce !== "${serverNonce}" || config.client_id !== "${client}" || config.ux_mode !== "popup" || !config.use_fedcm_for_button) return;
+            if (config.nonce !== "${serverNonce}" || config.client_id !== "${client}" || config.ux_mode !== "popup" || config.use_fedcm_for_button !== false) return;
             const button = document.createElement("button");
             button.textContent = "Synthetic provider";
             button.style.width = options.width + "px";
@@ -198,6 +198,13 @@ test("registration verifies email, then enrolls an authenticator locally and pro
   expect(state.sdk + state.external).toBe(0);
 });
 
+async function confirmGoogle(page: Page) {
+  await expect(page.getByText("Google account selected")).toBeVisible();
+  const confirm = page.getByRole("button", { name: "Continue", exact: true });
+  await expect(confirm).toBeFocused();
+  await confirm.press("Enter");
+}
+
 test("Google popup runs on a separate document and a TOTP account stays on authenticator or recovery", async ({ page, baseURL }) => {
   const state = await fixture(page, baseURL!);
   state.totp = true;
@@ -208,6 +215,9 @@ test("Google popup runs on a separate document and a TOTP account stays on authe
   expect(policy["cross-origin-opener-policy"]).toBe("same-origin-allow-popups");
   expect(policy["content-security-policy"]).toContain(identityScript);
   await page.getByRole("button", { name: "Synthetic provider" }).click();
+  await expect(page.getByText("Google account selected")).toBeVisible();
+  expect(state.google).toBe(0);
+  await confirmGoogle(page);
   await expect(page).toHaveURL("/login/mfa");
   await expect(page.locator("script[src*='accounts.google.com']")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /email/i })).toHaveCount(0);
@@ -222,6 +232,7 @@ test("mobile Google pairing is issued once without any secrets in navigation", a
   await page.setViewportSize({ width: 320, height: 735 });
   await page.goto("/login/google?mobile=1&intent=login");
   await page.getByRole("button", { name: "Synthetic provider" }).click();
+  await confirmGoogle(page);
   await expect(page).toHaveURL("/login/pair");
   await expect(page.getByLabel("Pairing code", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
@@ -244,6 +255,7 @@ test("a silent Google window gives feedback and Continue can finish once without
   const proceed = page.getByRole("button", { name: "Continue", exact: true });
   await proceed.focus();
   await page.keyboard.press("Enter");
+  await confirmGoogle(page);
   await expect(page).toHaveURL("/login/mfa");
   expect(state.google).toBe(1);
   expect(state.sdk).toBe(1);
@@ -271,6 +283,7 @@ test("a dismissed Google prompt keeps the account button usable and preserves mo
   await expect(page.getByRole("status")).toContainText("No Google prompt");
   expect(state.google).toBe(0);
   await account.click();
+  await confirmGoogle(page);
   await expect(page).toHaveURL("/login/pair");
   await expect(page.getByLabel("Pairing code", { exact: true })).toBeVisible();
   expect(state.handoff).toBe(1);
@@ -281,9 +294,11 @@ test("Google credential failure offers an explicit fresh attempt and closed sign
   await page.route("**/oauth/google/id-token", route => route.fulfill({ status: 401, json: {} }), { times: 1 });
   await page.goto("/login/google");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await confirmGoogle(page);
   await expect(page.locator("main").getByRole("alert")).toBeVisible();
   await page.getByRole("button", { name: "Try again" }).click();
   await page.getByRole("button", { name: "Synthetic provider" }).click();
+  await confirmGoogle(page);
   await expect(page).toHaveURL("/login/mfa");
   expect(state.sdk).toBe(2);
   state.open = false;
@@ -291,6 +306,18 @@ test("Google credential failure offers an explicit fresh attempt and closed sign
   await expect(page.locator("main").getByRole("alert")).toContainText("paused");
   await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
   expect(state.sdk).toBe(2);
+});
+
+test("leaving a selected Google account idle expires the choice without sending a code", async ({ page, baseURL }) => {
+  const state = await fixture(page, baseURL!);
+  await page.clock.install();
+  await page.goto("/login/google");
+  await page.getByRole("button", { name: "Synthetic provider" }).click();
+  await expect(page.getByText("Google account selected")).toBeVisible();
+  await page.clock.fastForward(601_000);
+  await expect(page.locator("main").getByRole("alert")).toContainText("expired");
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
+  expect(state.google).toBe(0);
 });
 
 test("Apple form POST resolves in the original tab and hands off to phone verification", async ({ page, baseURL }) => {
