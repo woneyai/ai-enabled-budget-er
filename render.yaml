@@ -1,18 +1,5 @@
-# Render Blueprint — API + managed Postgres
-# https://render.com/docs/blueprint-spec
-# Compare service and database IDs and review the proposed changes before syncing.
-# A name match alone does not confirm that a database is the intended instance.
-# See docs/hosting-rename.md for existing deployments.
-
-databases:
-  - name: woney-db
-    plan: free
-    # Keep Postgres role/db as created originally (ledger). Renaming the Render
-    # instance display name does NOT change databaseName/user. Do not switch these
-    # to woney unless you intentionally create a new empty database.
-    databaseName: ledger
-    user: ledger
-
+# Woney API with an existing, verified Neon branch. See docs/deploy.md.
+# Do not apply to the legacy Blueprint or provision another writable API.
 services:
   - type: web
     name: woney-api
@@ -24,16 +11,26 @@ services:
     envVars:
       - key: WONEY_ENV
         value: production
-      - key: WONEY_DATABASE_URL
-        fromDatabase:
-          name: woney-db
-          property: connectionString
+      - key: WONEY_DATABASE_MODE
+        value: neon
+      - key: WONEY_NEON_DATABASE_URL
+        sync: false
       - key: WONEY_JWT_SECRET
-        generateValue: true
+        sync: false
       - key: WONEY_DATA_ENCRYPTION_KEY
         sync: false
       - key: WONEY_OPS_TOKEN
-        generateValue: true
+        sync: false
+      - key: WONEY_EMAIL_PROVIDER
+        value: brevo
+      - key: WONEY_BREVO_API_KEY
+        sync: false
+      - key: WONEY_BREVO_EMAIL_FROM
+        sync: false
+      - key: WONEY_BETA_SIGNUPS_ENABLED
+        value: "false"
+      - key: WONEY_BETA_STATEMENTS_ENABLED
+        value: "false"
       - key: WONEY_CORS_ORIGINS
         value: https://woneyai.vercel.app
       - key: WONEY_PUBLIC_APP_URL
