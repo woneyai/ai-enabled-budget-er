@@ -7,6 +7,92 @@ import { allowCloudAI, bankSyncLabel, canManageBank, manageBanksUrl, cashReportR
 import { analyzeView, assistantReportPrompt, defaultView, parseViewPrompt } from "../../../packages/api-client/src/explore.ts";
 import { aiDisclosure, aiProviderName, normalizePrompt, recordViewSource, splitReply, suggestionLabel, viewSourceText } from "../../../packages/api-client/src/assistant.ts";
 import { money, passwordScore } from "../src/theme.ts";
+import { KeychainUnavailable, SecureTokenStorage } from "../src/session.ts";
+
+function device(entries = {}) {
+  const items = new Map(Object.entries(entries));
+  const vault = {
+    getItem: key => items.get(key) ?? null,
+    setItem: (key, value) => items.set(key, value),
+    deleteItemAsync: async key => { items.delete(key); },
+  };
+  const launch = (base = "https://woney-api.onrender.com") => new SecureTokenStorage(vault, base);
+  return { items, vault, launch };
+}
+const mobilePair = { access_token: "in-memory", refresh_token: "rotated" };
+
+test("launch reads only the saved refresh credential and persists its replacement", () => {
+  const { launch, items } = device({ "ledger.refresh": "legacy", "ledger.access": "old", "woney.access": "old" });
+  const session = launch();
+  assert.equal(session.getAccessToken(), null);
+  assert.equal(session.getRefreshToken(), "legacy");
+  session.setTokens(mobilePair);
+  assert.deepEqual([...items], [["woney.refresh", "rotated"]]);
+  const next = launch();
+  assert.equal(next.getAccessToken(), null);
+  assert.equal(next.getRefreshToken(), "rotated");
+});
+
+test("a locked keychain is retryable and never treated as a new user", () => {
+  const { launch, vault } = device({ "woney.refresh": "saved" });
+  const read = vault.getItem;
+  vault.getItem = () => { throw new Error("locked"); };
+  const session = launch();
+  assert.throws(() => session.getRefreshToken(), KeychainUnavailable);
+  vault.getItem = read;
+  assert.equal(session.getRefreshToken(), "saved");
+  vault.setItem = () => { throw new Error("locked"); };
+  assert.throws(() => session.setTokens(mobilePair), KeychainUnavailable);
+  assert.equal(session.getAccessToken(), null);
+});
+
+test("logout survives immediate restart, stalled legacy cleanup and a new sign-in", async () => {
+  const { launch, vault } = device({ "woney.refresh": "original", "ledger.refresh": "obsolete" });
+  const finish = [];
+  const remove = vault.deleteItemAsync;
+  vault.deleteItemAsync = key => new Promise(resolve => finish.push(() => resolve(remove(key))));
+  const session = launch();
+  let cleared;
+  const unsubscribe = session.observeClear(success => { cleared = success; });
+  session.clear();
+  assert.equal(cleared, true);
+  assert.equal(launch().getRefreshToken(), null);
+  unsubscribe();
+  session.setTokens(mobilePair);
+  await Promise.all(finish.map(task => task()));
+  assert.equal(launch().getRefreshToken(), "rotated");
+});
+
+test("failed secure logout stays blocked until deletion can finish", () => {
+  const { launch, vault } = device();
+  const session = launch();
+  session.setTokens(mobilePair);
+  const write = vault.setItem;
+  vault.setItem = () => { throw new Error("locked"); };
+  const events = [];
+  session.observeClear(success => events.push(success));
+  assert.throws(() => session.clear(), KeychainUnavailable);
+  assert.equal(session.getAccessToken(), null);
+  assert.throws(() => session.getRefreshToken(), KeychainUnavailable);
+  vault.setItem = write;
+  assert.equal(session.getRefreshToken(), null);
+  assert.equal(launch().getRefreshToken(), null);
+  assert.deepEqual(events, [false, false, true]);
+});
+
+test("different API environments and incomplete mobile responses cannot mix identities", () => {
+  const { launch } = device({ "woney.refresh": "production", "ledger.refresh": "obsolete" });
+  const local = launch("http://localhost:8000");
+  assert.equal(local.getRefreshToken(), null);
+  local.setTokens(mobilePair);
+  assert.equal(launch().getRefreshToken(), "production");
+  assert.equal(launch("http://localhost:8001").getRefreshToken(), null);
+  local.clear();
+  const session = launch();
+  assert.throws(() => session.setTokens({ access_token: "other", refresh_token: "" }));
+  assert.equal(session.getAccessToken(), null);
+  assert.equal(session.getRefreshToken(), "production");
+});
 
 test("bank, brokerage and CSV handoffs use the current domain without account identifiers", () => {
   for (const method of ["plaid", "flinks", "brokerages", "csv"]) {
