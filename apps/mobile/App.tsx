@@ -6,10 +6,11 @@ import {
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import type { UserResponse, ViewSpec } from "@woney/api-client";
-import { api } from "./src/api";
+import { api, tokens } from "./src/api";
+import { KeychainUnavailable } from "./src/session";
 import { Icon, Link, Notice, ui, WarmHeader, Wordmark } from "./src/components/Ledger";
 import { colors } from "./src/theme";
-import { AuthScreen } from "./src/screens/AuthScreen";
+import { AuthScreen, SessionScreen, type SessionStatus } from "./src/screens/AuthScreen";
 import { AssistantScreen } from "./src/screens/AssistantScreen";
 import { AccountScreen, PreferenceProvider } from "./src/screens/AccountScreen";
 import { InsightsScreen } from "./src/screens/InsightsScreen";
@@ -28,15 +29,52 @@ type Tab = (typeof tabs)[number]["id"];
 type Screen = Tab | "account" | "connect" | "upload";
 
 export default function App() {
-  const [user, setUser] = useState<UserResponse | null>(null);
+  const [session, setSession] = useState<UserResponse | SessionStatus | null>("checking");
+  const user = typeof session === "object" ? session : null;
+  const pending = useRef<Promise<UserResponse | null> | null>(null);
+
+  // An expired background refresh must also remove already displayed balances.
+  useEffect(() => tokens.observeClear(cleared => {
+    setSession(current => current && typeof current === "object" ? (cleared ? null : "signOutFailed") : current);
+  }), []);
+
+  useEffect(() => {
+    if (session !== "checking" && session !== "signingOut") return;
+    let active = true;
+    // Strict Mode can run this effect twice. Rotate each saved credential once.
+    const request = pending.current ??= session === "checking"
+      ? api.restoreSession() : api.logout().then(() => null);
+    request.then(profile => {
+      if (active) setSession(profile);
+    }, error => {
+      if (!active) return;
+      setSession(session === "signingOut" ? "signOutFailed"
+        : error instanceof KeychainUnavailable ? "locked" : "offline");
+    }).finally(() => {
+      if (pending.current === request) pending.current = null;
+    });
+    return () => { active = false; };
+  }, [session]);
+
+  const signOut = () => setSession("signingOut");
   return (
     <SafeAreaProvider>
       <StatusBar style={user ? "dark" : "light"} />
       <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: user ? colors.sand : colors.text }}>
         <SafeAreaView edges={["bottom", "left", "right"]} style={{ flex: 1, backgroundColor: colors.card }}>
           <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={ui.grow}>
-            {user ? <PreferenceProvider key={user.id}><SignedIn user={user} onChanged={next => setUser(current => current?.id === next.id ? next : current)} onSignOut={() => setUser(null)} /></PreferenceProvider> :
-              <AuthScreen onSignedIn={setUser} />}
+            {user ? (
+              <PreferenceProvider key={user.id}>
+                <SignedIn user={user} onChanged={next => setSession(current =>
+                  typeof current === "object" && current?.id === next.id ? next : current)}
+                  onSignOut={signOut} />
+              </PreferenceProvider>
+            ) : typeof session === "string" ? (
+              <SessionScreen status={session} onSignOut={signOut}
+                onRetry={() => setSession(session === "signOutFailed" ? "signingOut" : "checking")} />
+            ) : (
+              <AuthScreen onSignedIn={setSession} onProfileError={() => setSession("offline")} />
+            )}
           </KeyboardAvoidingView>
         </SafeAreaView>
       </SafeAreaView>
@@ -55,7 +93,6 @@ function SignedIn({ user, onChanged, onSignOut }: {
   const [revision, setRevision] = useState(0);
   const [message, setMessage] = useState("");
   const [reauth, setReauth] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
   const { width, fontScale } = useWindowDimensions();
   const sync = useAction();
   const households = useData(useCallback(() => api.listHouseholds(), []));
@@ -86,15 +123,6 @@ function SignedIn({ user, onChanged, onSignOut }: {
     return () => sub.remove();
   }, [tab]);
 
-  async function logout() {
-    setSigningOut(true);
-    try {
-      await api.logout();
-    } finally {
-      onSignOut();
-    }
-  }
-
   function refreshBanks(automatic = false) {
     setMessage("");
     setReauth(false);
@@ -123,10 +151,6 @@ function SignedIn({ user, onChanged, onSignOut }: {
     started.current = true;
     refreshBanks(true);
   }, [user.mfa_enabled]);
-
-  if (signingOut) return <View style={[ui.grow, ui.touch]}>
-    <ActivityIndicator color={colors.accent} /><Text style={ui.detail}>Signing out…</Text>
-  </View>;
 
   const stackedTabs = width / fontScale < 310;
   return (
@@ -159,7 +183,7 @@ function SignedIn({ user, onChanged, onSignOut }: {
           <Notice message={households.error ?? "No household found for this account."} retry={households.refresh} />}
       </View>}
       <Revision.Provider value={revision}>
-        {tab === "account" && <AccountScreen user={user} onChanged={onChanged} onLogout={logout}
+        {tab === "account" && <AccountScreen user={user} onChanged={onChanged} onLogout={onSignOut}
           onConnect={household ? () => open("connect") : undefined}
           onUpload={household ? () => open("upload") : undefined} />}
         {household && visited.map((id) => (
