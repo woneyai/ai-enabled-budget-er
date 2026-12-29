@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
-    Boolean, Date, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint, Uuid, text,
+    JSON, Boolean, Date, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint, Uuid, text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -103,6 +103,7 @@ class Holding(Base):
     symbol: Mapped[str] = mapped_column(String(64))
     name: Mapped[str | None] = mapped_column(String(200), default=None)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 8), default=Decimal("0"))
+    price_history: Mapped[list[dict[str, str]] | None] = mapped_column(JSON, default=None)
     price: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), default=None)
     market_value: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     currency: Mapped[str] = mapped_column(String(3), default="CAD")

@@ -309,6 +309,45 @@ async def _apply_snapshot(
     return new_transactions
 
 
+def _quote_date(value: datetime) -> str:
+    return (value.astimezone(UTC) if value.tzinfo else value).date().isoformat()
+
+
+def _previous_quotes(row: Holding, incoming: ProviderHolding, observed: datetime):
+    # Sync can repeat within a day. Keep one final observation per UTC date.
+    if row.currency != incoming.currency or row.symbol != incoming.symbol:
+        return []
+    quotes = {p["date"]: p["price"] for p in row.price_history or []}
+    if row.as_of and row.price is not None and row.price > 0:
+        quotes[_quote_date(row.as_of)] = str(row.price)
+    day = _quote_date(observed)
+    return [{"date": d, "price": quotes[d]} for d in sorted(quotes) if d < day][-30:]
+
+
+async def latest_banking_amounts(
+    db: AsyncSession, accounts: list[Account], connections: dict[uuid.UUID, BankConnection],
+) -> dict[uuid.UUID, Decimal]:
+    visible = [
+        a.id for a in accounts
+        if not a.hidden and connections[a.connection_id].status != "disconnected"
+        and connections[a.connection_id].provider != "snaptrade"
+        and a.type.lower() not in ("investment", "brokerage", "securities")
+    ]
+    if not visible:
+        return {}
+    ranked = select(
+        Transaction.account_id, Transaction.amount,
+        func.row_number().over(
+            partition_by=Transaction.currency,
+            order_by=(Transaction.date.desc(), Transaction.created_at.desc(), Transaction.id.desc()),
+        ).label("rn"),
+    ).join(Account, Account.id == Transaction.account_id).where(
+        Transaction.account_id.in_(visible), Transaction.currency == Account.currency,
+    ).subquery()
+    rows = await db.execute(select(ranked.c.account_id, ranked.c.amount).where(ranked.c.rn == 1))
+    return {account_id: amount for account_id, amount in rows}
+
+
 async def _upsert_holdings(
     db: AsyncSession,
     account: Account,
@@ -342,6 +381,10 @@ async def _upsert_holdings(
                 )
             )
         else:
+            observed = ph.as_of or now
+            if row.as_of and _quote_date(observed) < _quote_date(row.as_of):
+                continue
+            row.price_history = _previous_quotes(row, ph, observed)
             row.symbol = ph.symbol
             row.name = ph.name
             row.quantity = ph.quantity

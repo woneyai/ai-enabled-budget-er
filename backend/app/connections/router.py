@@ -820,10 +820,12 @@ async def list_accounts(
     user: CurrentUser,
     db: DbDep,
     include_hidden: bool = False,
+    include_movement: bool = False,
 ):
     await _require_membership(db, user, household_id)
     accounts = await service.list_accounts(db, household_id)
     connections = {c.id: c for c in await service.list_connections(db, household_id)}
+    latest = await service.latest_banking_amounts(db, accounts, connections) if include_movement else {}
     out: list[AccountResponse] = []
     for a in accounts:
         if a.hidden and not include_hidden:
@@ -831,7 +833,7 @@ async def list_accounts(
         conn = connections[a.connection_id]
         out.append(
             AccountResponse(
-                **service.account_to_response(a, conn)
+                latest_amount=latest.get(a.id), **service.account_to_response(a, conn)
             )
         )
     return out
