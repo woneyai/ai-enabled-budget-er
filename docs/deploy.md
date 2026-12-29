@@ -21,11 +21,11 @@ Keep secrets in the hosting environment. For an existing database preserve the o
 
 ### Optional providers
 
-Configure each integration on the API. Register the exact web callback for each enabled sign-in provider. Woney prefers the requesting origin when allowed. Keep the same browser tab through OAuth and MFA.
+Configure each integration on the API. Follow the [Google and Apple sign-in checklist](sign-in.md) for the provider console, redirect URL, private keys and mobile pairing. Woney prefers the requesting origin when allowed. Keep the same browser tab through OAuth and MFA.
 
 | Integration | Settings and checks |
 |---|---|
-| Google | `WONEY_GOOGLE_OAUTH_CLIENT_ID` and `WONEY_GOOGLE_OAUTH_CLIENT_SECRET`. Use a web client with verified email available. |
+| Google | Set `WONEY_GOOGLE_OAUTH_CLIENT_ID` and `WONEY_GOOGLE_OAUTH_CLIENT_SECRET` for the direct redirect. Without the secret the existing beta web client uses Google's isolated Identity Services prompt. |
 | Microsoft | `WONEY_MICROSOFT_OAUTH_CLIENT_ID` and `WONEY_MICROSOFT_OAUTH_CLIENT_SECRET`. Check the app supports the intended accounts through `/common` and delegated `User.Read`. |
 | Apple | `WONEY_APPLE_OAUTH_CLIENT_ID` (Services ID), `WONEY_APPLE_OAUTH_TEAM_ID`, `WONEY_APPLE_OAUTH_KEY_ID` and `WONEY_APPLE_OAUTH_PRIVATE_KEY` (PEM). The public HTTPS callback must accept Apple's form POST through the Next.js middleware. |
 | Plaid | `WONEY_PLAID_CLIENT_ID`, `WONEY_PLAID_SECRET` and matching `WONEY_PLAID_ENV`. Start with `sandbox`. Defaults are `CA` and `transactions`. Verify Link, sync and reconnect with test data before enabling approved live access. |
@@ -45,7 +45,7 @@ After migration, existing linked accounts need a fresh sync. Balances and holdin
 
 1. Build Vercel from the repository root with [`vercel.json`](../vercel.json). Set `NEXT_PUBLIC_API_URL` to the verified HTTPS API origin without a trailing slash. Rebuild after URL changes so the browser client and content security policy agree.
 2. In [EAS profiles](../apps/mobile/eas.json), verify both `EXPO_PUBLIC_API_URL` and `EXPO_PUBLIC_WEB_URL` before building. For Expo Go use origins reachable from the device. Localhost on a phone refers to the phone.
-3. Use isolated test accounts. Check registration, email delivery, MFA resend, authenticator recovery and a single-use reset link. Check `GET /v1/auth/oauth/providers` from the web origin and complete each enabled flow. An existing account must use its original sign-in method.
+3. Use isolated test accounts. Check registration, email delivery, MFA resend, authenticator recovery and a single-use reset link. Check `GET /v1/auth/oauth/providers` from the web origin and complete each enabled flow. Confirm that only previously verified, linked Google or Apple identities skip email and that enrolled authenticators remain mandatory.
 4. As a household owner with MFA, test bank linking, brokerage linking and PDF and CSV review and confirmation. Open each from mobile, finish in the browser with the same account and return to the app. Confirm balances, investments and separate CAD and USD totals after refresh.
 
 ### Expo Go preview
