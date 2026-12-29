@@ -5,8 +5,10 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pyotp
+from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, status
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.models import AuthSession, MfaLoginChallenge
@@ -57,7 +59,10 @@ def _challenge_response(
     expires_at = challenge.expires_at
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
-    if authenticator_enabled(user):
+    if challenge.provider_handoff:
+        primary = "pair"
+        message = "Pair your phone to finish signing in."
+    elif authenticator_enabled(user):
         primary = "totp"
         message = "Enter the code from your authenticator app or a recovery code."
     elif dev_code is not None:
@@ -72,6 +77,7 @@ def _challenge_response(
         ),
         primary_method=primary,
         totp_available=primary == "totp",
+        can_link_google=bool(challenge.pending_google_link),
         message=message,
         expires_in_seconds=max(1, int((expires_at - datetime.now(UTC)).total_seconds() + 0.999)),
         dev_code=dev_code,
@@ -83,12 +89,34 @@ async def invalidate_challenges(db: AsyncSession, user: User) -> None:
         update(MfaLoginChallenge).where(
             MfaLoginChallenge.user_id == user.id,
             MfaLoginChallenge.consumed_at.is_(None),
-        ).values(consumed_at=datetime.now(UTC), handoff_hash=None)
+        ).values(consumed_at=datetime.now(UTC), handoff_hash=None, pending_google_link=None)
     )
 
 
+def google_link_proof(user: User, subject: str) -> str:
+    """Only after verifying the Google identity and matching a verified Woney email."""
+    expiry = int((datetime.now(UTC) + timedelta(minutes=10)).timestamp())
+    return encrypt_secret(json.dumps([str(user.id), user.email, subject, expiry]))
+
+
+def _google_subject(user: User, proof: str | None) -> str | None:
+    if not proof or not user.password_hash or user.oauth_provider or user.oauth_subject:
+        return None
+    try:
+        owner, email, subject, expiry = json.loads(decrypt_secret(proof))
+    except (InvalidToken, ValueError, TypeError):
+        return None
+    if (
+        owner != str(user.id) or email != user.email
+        or not isinstance(subject, str) or not 1 <= len(subject) <= 255
+        or not isinstance(expiry, int) or expiry <= datetime.now(UTC).timestamp()
+    ):
+        return None
+    return subject
+
+
 async def issue_login_mfa_challenge(
-    db: AsyncSession, user: User, *, oauth: bool = False
+    db: AsyncSession, user: User, *, oauth: bool = False, google_link: str | None = None,
 ) -> MfaChallengeResponse:
     """Require email until authenticator activation. Never bypass TOTP with an email."""
     from app.account.email import email_configured, send_login_mfa_code
@@ -130,6 +158,7 @@ async def issue_login_mfa_challenge(
     user.mfa_enabled = True
     challenge = MfaLoginChallenge(
         user_id=user.id, handoff_eligible=oauth,
+        pending_google_link=google_link if _google_subject(user, google_link) else None,
         code_hash=_code_digest(user.id, plain) if plain else "",
         expires_at=datetime.now(UTC) + timedelta(seconds=mfa_challenge_ttl_seconds()),
     )
@@ -138,8 +167,24 @@ async def issue_login_mfa_challenge(
     return _challenge_response(user, challenge, dev_code)
 
 
+def _provider_binding(user: User) -> str:
+    return hash_refresh_token(f"{user.id}:{user.oauth_provider}:{user.oauth_subject}")
+
+
+async def issue_provider_handoff(db: AsyncSession, user: User) -> MfaChallengeResponse:
+    """Only after a verified, previously linked sign-in. No browser session."""
+    await invalidate_challenges(db, user)
+    challenge = MfaLoginChallenge(
+        user_id=user.id, handoff_eligible=True, provider_handoff=_provider_binding(user),
+        code_hash="", expires_at=datetime.now(UTC) + timedelta(seconds=120),
+    )
+    db.add(challenge)
+    await db.commit()
+    return _challenge_response(user, challenge)
+
+
 async def open_login_challenge(
-    db: AsyncSession, token: str
+    db: AsyncSession, token: str, *, for_pairing: bool = False
 ) -> tuple[User, MfaLoginChallenge] | None:
     """Lock the matching challenge until verification or resend completes."""
     ids = decode_mfa_challenge(token)
@@ -160,13 +205,15 @@ async def open_login_challenge(
         .with_for_update()
     )
     row = result.one_or_none()
+    if row and row[1].provider_handoff and not for_pairing:
+        return None
     return (row[0], row[1]) if row else None
 
 
 async def verify_login_mfa(
-    db: AsyncSession, user: User, challenge: MfaLoginChallenge, code: str
+    db: AsyncSession, user: User, challenge: MfaLoginChallenge, code: str, *, link_google: bool = False
 ) -> bool:
-    """Complete one challenge using email, an enrolled authenticator or recovery."""
+    """Stage verification. The caller commits with the session or failure event."""
     cleaned = code.strip()
     if challenge.attempt_count >= EMAIL_OTP_MAX_ATTEMPTS:
         return False
@@ -179,13 +226,30 @@ async def verify_login_mfa(
             and secrets.compare_digest(challenge.code_hash, _code_digest(user.id, cleaned))
         )
     if verified:
+        proof = challenge.pending_google_link
         challenge.consumed_at = datetime.now(UTC)
-    await db.commit()
+        challenge.pending_google_link = None
+        if link_google:
+            subject = _google_subject(user, proof)
+            if subject:
+                try:
+                    # The user and challenge are locked. A unique provider/subject
+                    # index also prevents two accounts from claiming one identity.
+                    async with db.begin_nested():
+                        user.oauth_provider = "google"
+                        user.oauth_subject = subject
+                        await db.flush()
+                except IntegrityError:
+                    subject = None
+            if not subject:
+                # Consume the successful verification even on a linking conflict.
+                await db.commit()
+                raise HTTPException(409, "Could not link Google. Start sign-in again.")
     return verified
 
 
 async def pair_native_sign_in(db: AsyncSession, token: str) -> NativePairingResponse:
-    pending = await open_login_challenge(db, token)
+    pending = await open_login_challenge(db, token, for_pairing=True)
     if not pending or not pending[1].handoff_eligible or pending[1].attempt_count:
         raise HTTPException(401, "Start social sign-in again.")
     _, challenge = pending
@@ -204,7 +268,9 @@ async def pair_native_sign_in(db: AsyncSession, token: str) -> NativePairingResp
     )
 
 
-async def claim_native_sign_in(db: AsyncSession, code: str) -> MfaChallengeResponse:
+async def claim_native_sign_in(
+    db: AsyncSession, code: str, user_agent: str | None = None, *, accepts_session: bool = False
+) -> MfaChallengeResponse | TokenPair:
     normalized = code.strip().replace("-", "").replace(" ", "").upper()
     pending = (await db.execute(
         select(User, MfaLoginChallenge)
@@ -221,6 +287,15 @@ async def claim_native_sign_in(db: AsyncSession, code: str) -> MfaChallengeRespo
         raise HTTPException(401, "Pairing code invalid or expired. Start social sign-in again.")
     user, challenge = pending
     challenge.handoff_hash = None
+    if challenge.provider_handoff:
+        if authenticator_enabled(user) or challenge.provider_handoff != _provider_binding(user):
+            raise HTTPException(401, "Start social sign-in again.")
+        if not accepts_session:
+            # Keep old mobile clients on their original two-step sign-in.
+            return await issue_login_mfa_challenge(db, user)
+        challenge.consumed_at = datetime.now(UTC)
+        # The one-use pairing grant and the native session commit atomically.
+        return await issue_token_pair(db, user.id, user_agent)
     await db.commit()
     return _challenge_response(user, challenge)
 

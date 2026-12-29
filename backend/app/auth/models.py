@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Uuid
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
@@ -40,6 +40,10 @@ class MfaLoginChallenge(Base):
     code_hash: Mapped[str] = mapped_column(String(64))
     handoff_eligible: Mapped[bool | None] = mapped_column(Boolean)
     handoff_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
+    # Only for a verified returning identity waiting to pair a mobile device.
+    provider_handoff: Mapped[str | None] = mapped_column(String(64))
+    # Encrypted Google subject, verified email, account and original expiry.
+    pending_google_link: Mapped[str | None] = mapped_column(Text)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -52,6 +56,18 @@ class GoogleLoginNonce(Base):
     __tablename__ = "google_login_nonces"
     nonce_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class PasswordHistory(Base):
+    """Prior salted password hashes, deleted along with the account."""
+
+    __tablename__ = "password_history"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    password_hash: Mapped[str] = mapped_column(String(255))
 
 
 class PasswordResetToken(Base):

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StrictBool
 
 
 class RegisterRequest(BaseModel):
@@ -25,8 +25,9 @@ class TokenPair(BaseModel):
 class MfaChallengeResponse(BaseModel):
     mfa_required: bool = True
     challenge_token: str
-    primary_method: str = "email"  # email | totp | inline
+    primary_method: str = "email"  # email | totp | inline | pair
     totp_available: bool = False
+    can_link_google: bool = False
     message: str = "Enter your verification code"
     # Seconds until this challenge (JWT + email OTP) expires. Resend refreshes it.
     expires_in_seconds: int = 300
@@ -36,6 +37,7 @@ class MfaChallengeResponse(BaseModel):
 
 class MfaVerifyRequest(BaseModel):
     challenge_token: str
+    link_google: StrictBool = False
     # Email OTP (6 digits), TOTP, or recovery code.
     code: str = Field(min_length=6, max_length=32)
 
@@ -47,10 +49,13 @@ class MfaResendRequest(BaseModel):
 class GoogleIdentityRequest(BaseModel):
     credential: str = Field(min_length=1, max_length=8192)
     intent: Literal["signup", "login"] = "login"
+    mobile: bool = False
 
 
 class NativePairingRequest(BaseModel):
     pairing_code: str = Field(min_length=12, max_length=20)
+    # Older Expo releases only understand an MFA challenge at this step.
+    accepts_session: bool = False
 
 
 class NativePairingResponse(BaseModel):
