@@ -1,16 +1,17 @@
 "use client";
 
 import { PlanHeader, PlanView, initialPlan } from "@/components/PlanView";
-import { matchesLabel } from "@woney/api-client";
+import { matchesLabel, parseBudgetAmount, planProgress } from "@woney/api-client";
+import styles from "@/components/Plan.module.css";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { GoalResponse, GoalType, PlanResponse } from "@woney/api-client";
 import { GoalRing } from "@/components/charts/GoalRing";
 import { FadeIn } from "@/components/MotionEnter";
 import { GoalsSkeleton } from "@/components/Skeleton";
 import { AppShell } from "@/components/ui";
 import { api } from "@/lib/api";
-import { isUnauthorized, userFacingError } from "@/lib/errors";
+import { getApiStatus, isUnauthorized, userFacingError } from "@/lib/errors";
 import { formatMoney } from "@/lib/ui";
 
 const GOAL_TYPES: { value: GoalType; label: string }[] = [
@@ -32,15 +33,18 @@ export default function GoalsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [name, setName] = useState("Emergency fund");
-  const [type, setType] = useState<GoalType>("emergency_fund");
-  const [target, setTarget] = useState("5000");
+  const [name, setName] = useState("");
+  const [type, setType] = useState<GoalType>("save");
+  const [target, setTarget] = useState("");
   const [current, setCurrent] = useState("0");
   const [startDate, setStartDate] = useState(todayISO());
   const [targetDate, setTargetDate] = useState("");
   const [priority, setPriority] = useState<"low" | "medium" | "high">("medium");
   const [notes, setNotes] = useState("");
   const [contributeAmt, setContributeAmt] = useState<Record<string, string>>({});
+  const [directions, setDirections] = useState<Record<string, "release" | "contribute">>({});
+  const [feedback, setFeedback] = useState<{ id: string; text: string }>();
+  const adjusting = useRef(false);
   const [currency, setCurrency] = useState("CAD");
   const [view, change] = useState(() => initialPlan());
   const [adding, toggle] = useState(false);
@@ -71,11 +75,13 @@ export default function GoalsPage() {
   }, [router]);
 
   async function create() {
-    if (!householdId) return;
+    if (!householdId || busy) return;
+    if (!name.trim()) return setError("Give this savings goal a name.");
+    if (Number(current) > Number(target)) return setError("The amount already saved exceeds your target.");
     setBusy(true);
     setError(null);
     try {
-      await api.createGoal(householdId, name, target, targetDate || undefined, {
+      const saved = await api.createGoal(householdId, name.trim(), target, targetDate || undefined, {
         type,
         currency,
         current_amount: current || "0",
@@ -83,7 +89,12 @@ export default function GoalsPage() {
         notes: notes || null,
         priority,
       });
-      await refresh(householdId);
+      setGoals(prev => [...prev, saved]);
+      setName("");
+      setTarget("");
+      setCurrent("0");
+      setTargetDate("");
+      setNotes("");
       toggle(false);
       change(initialPlan());
     } catch (err) {
@@ -106,18 +117,32 @@ export default function GoalsPage() {
     }
   }
 
-  async function contribute(goalId: string) {
-    const amount = contributeAmt[goalId]?.trim();
-    if (!amount || !householdId) return;
+  async function contribute(goal: GoalResponse) {
+    if (adjusting.current || busy) return;
+    const id = goal.id;
+    const direction = goal.status === "completed" ? "release" : directions[id] ?? "contribute";
+    const amount = contributeAmt[id]?.trim().replace(",", ".") ?? "";
+    const cents = parseBudgetAmount(amount);
+    const max = direction === "release" ? goal.current_amount : goal.remaining;
+    if (!cents || cents > Math.round(Number(max) * 100)) {
+      setFeedback({ id, text: "Enter a positive amount up to " + formatMoney(max, goal.currency) + "." });
+      return;
+    }
+    adjusting.current = true;
     setBusy(true);
     setError(null);
     try {
-      await api.contributeToGoal(goalId, amount);
-      setContributeAmt((m) => ({ ...m, [goalId]: "" }));
-      await refresh(householdId);
+      const updated = await api.contributeToGoal(id, amount, direction, goal.current_amount);
+      setGoals(prev => prev.map(g => g.id === id ? updated : g));
+      setPlans(prev => { const next = { ...prev }; delete next[id]; return next; });
+      setDirections(prev => ({ ...prev, [id]: "contribute" }));
+      setContributeAmt(m => ({ ...m, [id]: "" }));
+      setFeedback({ id, text: direction === "release" ? "Savings released." : "Contribution recorded." });
     } catch (err) {
-      setError(userFacingError(err, "Contribution failed. Please try again."));
+      setFeedback({ id, text: getApiStatus(err) === 409 ? "Savings have changed. Refresh before adjusting." :
+        "Couldn’t confirm your change. Refresh and check the saved amount." });
     } finally {
+      adjusting.current = false;
       setBusy(false);
     }
   }
@@ -126,8 +151,8 @@ export default function GoalsPage() {
     if (!householdId) return;
     setBusy(true);
     try {
-      await api.updateGoal(goalId, { status });
-      await refresh(householdId);
+      const updated = await api.updateGoal(goalId, { status });
+      setGoals(prev => prev.map(g => g.id === goalId ? updated : g));
     } catch (err) {
       setError(userFacingError(err));
     } finally {
@@ -145,7 +170,7 @@ export default function GoalsPage() {
         delete next[goalId];
         return next;
       });
-      await refresh(householdId);
+      setGoals(prev => prev.filter(g => g.id !== goalId));
     } catch (err) {
       setError(userFacingError(err));
     } finally {
@@ -160,7 +185,7 @@ export default function GoalsPage() {
       (!view.status ||
         g.status === view.status ||
         (view.status === "high" && g.priority === "high") ||
-        (view.status === "behind" && g.on_track === false)),
+        (view.status === "behind" && g.status === "active" && g.on_track === false)),
   );
   if (view.sort === "largest") visible.sort((a, b) => +b.target_amount - +a.target_amount);
   const currencies = Array.from(new Set(visible.map((g) => g.currency)));
@@ -188,12 +213,12 @@ export default function GoalsPage() {
       <PlanHeader goals>
         {goals.length > 0 && (
           <button className="btn btn-primary" aria-expanded={adding} onClick={() => toggle(!adding)}>
-            {adding ? "Cancel" : "New goal"}
+            {adding ? "Cancel" : "New savings goal"}
           </button>
         )}
       </PlanHeader>
       {error && (
-        <div className="toast" style={{ marginBottom: 16 }}>
+        <div className="toast" role="alert" style={{ marginBottom: 16 }}>
           {error}
         </div>
       )}
@@ -210,11 +235,12 @@ export default function GoalsPage() {
                 if (!busy) void create();
               }}
             >
-              <h2>New goal</h2>
+              <h2>New savings goal</h2>
+              <p className={styles.note}>Record only money you’ve already set aside for this goal. Woney tracks it without moving funds.</p>
               <div className="goal-form-grid">
                 <div className="field">
                   <label htmlFor="gname">Name</label>
-                  <input id="gname" required value={name} onChange={(e) => setName(e.target.value)} />
+                  <input id="gname" required maxLength={120} placeholder="Emergency fund" value={name} onChange={(e) => setName(e.target.value)} />
                 </div>
                 <div className="field">
                   <label htmlFor="gtype">Type</label>
@@ -247,9 +273,13 @@ export default function GoalsPage() {
                   />
                 </div>
                 <div className="field">
-                  <label htmlFor="gcurrent">Current amount</label>
+                  <label htmlFor="gcurrent">Already saved</label>
                   <input
                     id="gcurrent"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    max={target || undefined}
                     inputMode="decimal"
                     value={current}
                     onChange={(e) => setCurrent(e.target.value)}
@@ -268,6 +298,7 @@ export default function GoalsPage() {
                   <label htmlFor="gdeadline">Target date</label>
                   <input
                     id="gdeadline"
+                    min={startDate || undefined}
                     type="date"
                     value={targetDate}
                     onChange={(e) => setTargetDate(e.target.value)}
@@ -314,31 +345,25 @@ export default function GoalsPage() {
           {!!goals.length && !visible.length && (
             <p className="muted">No matching goals. Try resetting the filters.</p>
           )}
-          <div className="goals-grid">
-            {goals.length === 0 && (
-              <FadeIn>
-                <p className="muted">No goals yet — create one to track progress.</p>
-              </FadeIn>
-            )}
+          {view.chart === "list" && !!visible.length && <>
+          <h2>Savings tracker</h2>
+          <p className={styles.note}>Record each contribution once. Adjusting a goal never changes your bank balance.</p>
+          <div className={`goals-grid ${styles.tracker}`}>
             {visible.map((g) => {
               const plan = plans[g.id];
-              const track = g.on_track == null ? null : g.on_track ? "On track" : "Behind";
+              const track = g.status !== "active" ? g.status : g.on_track == null ? null : g.on_track ? "On track" : "Behind";
+              const progress = planProgress(Math.round(+g.current_amount * 100), Math.round(+g.target_amount * 100), true);
+              const direction = g.status === "completed" ? "release" : directions[g.id] ?? "contribute";
               return (
                 <div className="tile goal-card" key={g.id}>
                   <div className="goal-card-top">
                     <div>
-                      <div className="goal-meta">
-                        <span className="pill">{g.type.replace("_", " ")}</span>
-                        <span className="pill muted-pill">{g.priority}</span>
-                        <span className="pill muted-pill">{g.status}</span>
-                        {track && (
-                          <span className={`pill ${g.on_track ? "ok-pill" : "warn-pill"}`}>{track}</span>
-                        )}
-                      </div>
+                      <span className="muted">{g.type === "save" ? "Savings goal" : g.type.replace("_", " ")}
+                        {g.priority !== "medium" ? " · " + g.priority + " priority" : ""}{track ? " · " + track : ""}</span>
                       <h2>{g.name}</h2>
                       {g.notes && <p className="muted goal-notes">{g.notes}</p>}
                     </div>
-                    <GoalRing pct={g.progress_pct ?? 0} />
+                    <GoalRing pct={progress.fill} size={96} />
                   </div>
 
                   <div className="amount">
@@ -346,47 +371,34 @@ export default function GoalsPage() {
                     <span className="goal-target"> / {formatMoney(g.target_amount, g.currency)}</span>
                   </div>
                   <p className="muted" style={{ marginTop: 6 }}>
-                    Remaining {formatMoney(g.remaining, g.currency)}
-                    {g.monthly_needed ? ` · need ${formatMoney(g.monthly_needed, g.currency)}/mo` : ""}
+                    {progress.label} · {formatMoney(g.remaining, g.currency)} left
+                    {g.target_date && +g.monthly_needed > 0 ? ` · ${formatMoney(g.monthly_needed, g.currency)}/mo` : ""}
                   </p>
 
-                  <div className="goal-timeline">
-                    <div className="goal-timeline-track">
-                      <span className="dot start" />
-                      <span className="dot today" />
-                      <span className="dot end" />
-                    </div>
-                    <div className="goal-timeline-labels">
-                      <span>{g.start_date || "Start"}</span>
-                      <span>Today</span>
-                      <span>
-                        {g.target_date || "No deadline"}
-                        {g.days_left != null
-                          ? g.days_left >= 0
-                            ? ` · ${g.days_left}d left`
-                            : ` · ${Math.abs(g.days_left)}d overdue`
-                          : ""}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="goal-contribute">
+                  {g.target_date && g.status !== "completed" && <p className={styles.note}>Target date {g.target_date}
+                    {g.days_left != null && (g.days_left < 0 ? ` · ${-g.days_left} days overdue` : ` · ${g.days_left} days left`)}
+                  </p>}
+                  {g.status !== "paused" && (
+                  <form className={styles.adjust} onSubmit={e => { e.preventDefault(); void contribute(g); }}>
+                    <select aria-label={"Adjustment for " + g.name} value={direction} disabled={busy}
+                      onChange={e => setDirections({ ...directions, [g.id]: e.target.value as "release" | "contribute" })}>
+                      {g.status !== "completed" && <option value="contribute">Set aside</option>}
+                      {+g.current_amount > 0 && <option value="release">Release</option>}
+                    </select>
                     <input
                       inputMode="decimal"
-                      placeholder="Add contribution"
+                      aria-label={"Amount for " + g.name}
+                      placeholder={g.currency + " 0.00"}
+                      disabled={busy}
                       value={contributeAmt[g.id] ?? ""}
                       onChange={(e) => setContributeAmt((m) => ({ ...m, [g.id]: e.target.value }))}
                     />
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={busy}
-                      onClick={() => contribute(g.id)}
-                    >
-                      Contribute
-                    </button>
-                  </div>
+                    <button className="btn btn-primary" disabled={busy || !contributeAmt[g.id]}>Record</button>
+                  </form>)}
+                  {feedback?.id === g.id && <p role="status">{feedback.text}</p>}
 
+                  <details>
+                  <summary>Manage goal</summary>
                   <div className="goal-actions">
                     <button
                       type="button"
@@ -415,16 +427,6 @@ export default function GoalsPage() {
                         Resume
                       </button>
                     ) : null}
-                    {g.status !== "completed" && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        disabled={busy}
-                        onClick={() => setStatus(g.id, "completed")}
-                      >
-                        Complete
-                      </button>
-                    )}
                     <button
                       type="button"
                       className="btn btn-ghost"
@@ -434,6 +436,7 @@ export default function GoalsPage() {
                       Delete
                     </button>
                   </div>
+                  </details>
 
                   {plan && (
                     <div className="goal-plan">
@@ -456,6 +459,7 @@ export default function GoalsPage() {
               );
             })}
           </div>
+          </>}
         </FadeIn>
       )}
     </AppShell>
