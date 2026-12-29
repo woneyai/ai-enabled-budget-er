@@ -18,7 +18,7 @@ test("sum exact cents, signed debt and separate currencies, excluding hidden and
 const original = globalThis.fetch;
 test.afterEach(() => { globalThis.fetch = original; });
 
-test("concurrent reads share one rotation and resume once", async () => {
+test("concurrent identical profile reads share one request, one rotation and one retry", async () => {
   const client = new WoneyClient("http://127.0.0.1", new MemoryTokenStorage(), {cookieSession:true});
   let attempts = 0;
   let rotations = 0;
@@ -33,7 +33,7 @@ test("concurrent reads share one rotation and resume once", async () => {
       ? Response.json({id:"example"}) : Response.json({}, {status:401});
   };
   const results = await Promise.all([client.me(), client.me(), client.me()]);
-  expect([attempts, rotations]).toEqual([6, 1]);
+  expect([attempts, rotations]).toEqual([2, 1]);
   expect(results.map(r => r.id)).toEqual(["example", "example", "example"]);
 });
 
@@ -176,4 +176,24 @@ test("sign-out clears synchronously and late requests cannot touch a different l
   await expect(restore).resolves.toBeNull();
   expect(storage.getAccessToken()).toBe("new");
   expect(storage.getRefreshToken()).toBe("next");
+});
+
+
+test("distinct requests share a token rotation and never retain a profile cache", async () => {
+  const client = new WoneyClient("http://127.0.0.1", new MemoryTokenStorage(), {cookieSession:true});
+  let attempts = 0, rotations = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/refresh")) {
+      rotations++;
+      await new Promise(resolve => setTimeout(resolve, 10));
+      return Response.json({access_token:"fixture"});
+    }
+    attempts++;
+    if (!new Headers(init?.headers).has("authorization")) return Response.json({}, {status:401});
+    return Response.json(String(url).endsWith("/me") ? {id: "example"} : []);
+  };
+  await Promise.all([client.me(), client.listHouseholds(), client.listHouseholds()]);
+  expect([attempts, rotations]).toEqual([4, 1]);
+  await client.me();
+  expect(attempts).toBe(5);
 });

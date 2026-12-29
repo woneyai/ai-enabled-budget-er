@@ -79,7 +79,7 @@ async function beta(page: Page, baseURL: string) {
 test("private beta redirects a bank deep link to synthetic Canadian activity", async ({ page, baseURL }) => {
   const state = await beta(page, baseURL!);
   await page.goto("/connect?tab=plaid");
-  await expect(page.getByRole("heading", { name: "Add activity" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Add an activity" })).toBeVisible();
   const methods = page.getByRole("group", { name: "Connection method" });
   await expect(methods.getByRole("button")).toHaveText(["Sample bank", "Sample statement"]);
   await expect(methods.getByRole("button", { name: "Sample bank" })).toHaveAttribute("aria-pressed", "true");

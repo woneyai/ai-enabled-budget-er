@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 // Only an explicitly selected transient API may receive synthetic records.
 test("local registration, MFA, handoff, demo sync, goals, reports and sign out", async ({ page }) => {
   test.skip(process.env.WONEY_LOCAL_TEST_DB !== "ephemeral");
-  test.setTimeout(260000);
+  test.setTimeout(180000);
+  page.setDefaultTimeout(15000);
   const api = "http://127.0.0.1:18127";
   await page.route("**/*", (route) => {
     const origin = new URL(route.request().url()).origin;
@@ -196,6 +197,7 @@ test("local registration, MFA, handoff, demo sync, goals, reports and sign out",
   await page.goto("/transactions");
   await page.getByLabel("Describe this view").fill("Amazon as a list");
   await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(page.getByLabel("Describe this view")).toHaveValue("");
   await expect(page.locator(".txn-row")).toContainText(["56.00"]);
   await page.getByRole("button", { name: "Edit type" }).first().click();
   await page.getByRole("button", { name: "Suggest category" }).click();
@@ -205,9 +207,12 @@ test("local registration, MFA, handoff, demo sync, goals, reports and sign out",
   await page.locator(".correction").getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator(".txn-row").first()).toContainText("Studio purchases");
   await page.goto("/plan");
-  await page.getByLabel("Target category").selectOption({ label: "Studio purchases" });
-  await page.getByLabel("Monthly target").fill("100");
-  await page.getByRole("button", { name: "Set target" }).click();
+  await page.getByRole("button", { name: "Create budget" }).click();
+  const budgetEditor = page.getByRole("dialog", { name: "Create budget" });
+  await budgetEditor.getByLabel("Budget name").fill("Studio");
+  await budgetEditor.getByRole("checkbox", { name: "Studio purchases" }).check();
+  await budgetEditor.getByLabel("Studio purchases monthly limit").fill("100");
+  await budgetEditor.getByRole("button", { name: "Save budget" }).click();
   await expect(page.locator(".txn-row").filter({ hasText: "Studio purchases" })).toContainText("44.00");
   await capture("plan-narrow");
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -231,6 +236,9 @@ test("local registration, MFA, handoff, demo sync, goals, reports and sign out",
   await page.keyboard.press("Escape");
   await expect(builder).toHaveCount(0);
   await page.goto("/insights");
+  await expect(page.getByRole("heading", { name: "What changed" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Possible recurring payments" })).toBeVisible();
+  await page.goto("/transactions");
   await page.getByRole("button", { name: "Filters", exact: true }).click();
   await page
     .getByRole("combobox", { name: "Account", exact: true })
