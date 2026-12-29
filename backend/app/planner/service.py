@@ -2,15 +2,15 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connections.models import Account, BankConnection, Transaction
 from app.connections.reporting import cash_scope
-from app.connections.service import user_in_household
 from app.enrichment.models import Category, TransactionEnrichment
 from app.enrichment.service import ensure_default_categories
 from app.core.money import format_money, quantize_money
+from app.households.models import HouseholdMember
 from app.planner.engine import project_goal, recommend_cuts, simulate_scenario
 from app.planner.models import Goal, Plan, PlanItem
 
@@ -23,7 +23,12 @@ async def monthly_surplus(
         select(func.coalesce(func.sum(Transaction.amount), 0))
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
-        .where(cash_scope(household_id, currency, start))
+        .outerjoin(TransactionEnrichment, TransactionEnrichment.transaction_id == Transaction.id)
+        .outerjoin(Category, Category.id == TransactionEnrichment.category_id)
+        .where(
+            cash_scope(household_id, currency, start),
+            or_(Category.slug.is_(None), Category.slug != "transfers"),
+        )
     )
     return quantize_money(Decimal(result.scalar_one()))
 
@@ -41,11 +46,11 @@ async def category_spend_map(
         .join(BankConnection, BankConnection.id == Account.connection_id)
         .where(
             cash_scope(household_id, currency, start),
-            Transaction.amount < 0,
+            Category.slug.not_in(("transfers", "income")),
         )
         .group_by(Category.slug)
     )
-    return {slug: abs(Decimal(total or 0)) for slug, total in result.all()}
+    return {slug: -total for slug, total in result.all() if total < 0}
 
 
 def goal_progress_fields(goal: Goal, monthly_surplus: Decimal | None = None) -> dict:
@@ -64,11 +69,11 @@ def goal_progress_fields(goal: Goal, monthly_surplus: Decimal | None = None) -> 
     surplus = monthly_surplus if monthly_surplus is not None else Decimal("0")
     projection = project_goal(target, current, goal.target_date, surplus, today)
     return {
-        "progress_pct": round(progress_pct, 1),
+        "progress_pct": min(99.9, round(progress_pct, 1)) if remaining else 100,
         "remaining": remaining,
         "days_left": days_left,
         "monthly_needed": projection.monthly_needed,
-        "on_track": projection.on_track if remaining > 0 else True,
+        "on_track": (projection.on_track if goal.target_date else None) if remaining > 0 else True,
     }
 
 
@@ -92,6 +97,7 @@ async def create_goal(
         type=goal_type,
         target_amount=quantize_money(target_amount),
         current_amount=quantize_money(current_amount),
+        status="completed" if current_amount >= target_amount else "active",
         target_date=target_date,
         start_date=start_date or date.today(),
         notes=notes,
@@ -148,17 +154,19 @@ async def update_goal(
 
 
 async def contribute_to_goal(
-    db: AsyncSession, goal: Goal, amount: Decimal
+    db: AsyncSession, goal: Goal, amount: Decimal, *, release: bool = False
 ) -> Goal:
     amount = quantize_money(amount)
     if amount <= 0:
         raise ValueError("Contribution must be positive")
-    new_current = quantize_money(goal.current_amount + amount)
-    if new_current >= goal.target_amount:
-        goal.current_amount = goal.target_amount
-        goal.status = "completed"
-    else:
-        goal.current_amount = new_current
+    if goal.status == "paused":
+        raise ValueError("Resume the goal before changing the balance")
+    if release and amount > goal.current_amount:
+        raise ValueError("Cannot release more than the amount saved")
+    if not release and (goal.status == "completed" or goal.current_amount + amount > goal.target_amount):
+        raise ValueError("Cannot contribute more than the remaining target")
+    goal.current_amount += -amount if release else amount
+    goal.status = "completed" if goal.current_amount >= goal.target_amount else "active"
     await db.commit()
     await db.refresh(goal)
     return goal
@@ -254,14 +262,16 @@ async def list_goals(db: AsyncSession, household_id: uuid.UUID) -> list[Goal]:
 
 
 async def get_goal_for_user(
-    db: AsyncSession, goal_id: uuid.UUID, user_id: uuid.UUID
+    db: AsyncSession, goal_id: uuid.UUID, user_id: uuid.UUID, *, write: bool = False
 ) -> Goal | None:
-    goal = await db.get(Goal, goal_id)
-    if goal is None:
-        return None
-    if not await user_in_household(db, user_id, goal.household_id):
-        return None
-    return goal
+    stmt = (
+        select(Goal)
+        .join(HouseholdMember, HouseholdMember.household_id == Goal.household_id)
+        .where(Goal.id == goal_id, HouseholdMember.user_id == user_id)
+    )
+    if write:
+        stmt = stmt.with_for_update(of=Goal)
+    return await db.scalar(stmt)
 
 
 async def list_plan_items(db: AsyncSession, plan_id: uuid.UUID) -> list[PlanItem]:
