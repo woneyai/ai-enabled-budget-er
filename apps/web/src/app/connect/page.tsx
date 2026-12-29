@@ -220,7 +220,7 @@ function ConnectInner() {
     <AppShell householdId={householdId}>
       <div className="page-header">
         <div>
-          <h1>{!banks || beta ? "Add activity" : reconnectId ? "Reconnect your bank" : "Link accounts"}</h1>
+          <h1>{!banks || beta ? "Add an activity" : reconnectId ? "Reconnect your bank" : "Link accounts"}</h1>
           <p>
             {!banks ? "Checking available methods…" : beta ? "Explore Woney with sample activity. Live bank connections are paused." : reconnectId
               ? "Sign in with your bank to restore your existing connection."
