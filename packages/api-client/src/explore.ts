@@ -191,6 +191,10 @@ function dates(text: string, v: ViewSpec, now: Date) {
   if (v.from && v.to && v.from > v.to) throw new Error("Choose a start date before the end date.");
 }
 
+export function chatReportDefaults(memory?: import("./types").ChatMemory | null): ViewSpec {
+  return memory ? { ...defaultView(memory.currency, memory.days), chart: memory.chart } : defaultView();
+}
+
 /** Interactive reports open outside saved conversations on both clients. */
 export function assistantReportPrompt(text: string) {
   const command = text.replace(/["“][^"”]+["”]/g, " ");

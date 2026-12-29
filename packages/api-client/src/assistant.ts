@@ -1,5 +1,19 @@
 import type { ViewSpec } from "./explore";
-import type { AISettings, MessageResponse } from "./types";
+import type { AISettings, ChatMemory, ConversationResponse, MessageResponse } from "./types";
+
+export const chatCurrencies = ["CAD", "USD", "EUR", "GBP", "JPY", "INR", "CNY", "AUD", "NZD", "CHF", "HKD"];
+export const chatPeriods = [7, 30, 90, 365] as const;
+export const chatCharts = { bar: "Bar", pie: "Pie", line: "Timeline", sankey: "Sankey", list: "List" };
+export const initialChatMemory: ChatMemory = { currency: "CAD", days: 30, chart: "bar" };
+
+export function chatGroups(history: ConversationResponse[], search: string, project?: string | null) {
+  const query = search.trim().toLowerCase();
+  const chats = history.filter(c => (!project || c.project_id === project) && c.title.toLowerCase().includes(query));
+  return [
+    { name: "Pinned", chats: chats.filter(c => c.pinned) },
+    { name: "Recent", chats: chats.filter(c => !c.pinned) },
+  ].filter(group => group.chats.length);
+}
 
 export function aiProviderName(settings?: AISettings) {
   if (settings?.provider === "presets") return "Saved GPT suggestions";

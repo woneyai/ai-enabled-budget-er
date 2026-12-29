@@ -15,6 +15,9 @@ import type {
   CategoryResponse,
   ConnectionResponse,
   ConversationResponse,
+  ChatLibrary,
+  ChatMemory,
+  ChatProject,
   SyncMineResponse,
   DeleteConfirmRequest,
   DeleteRequestResponse,
@@ -169,6 +172,7 @@ export class WoneyClient {
     if (this.opts.cookieSession) headers["X-Woney-Session"] = "cookie";
     const token = opts.auth ? this.storage.getAccessToken() : null;
     if (token) headers.Authorization = `Bearer ${token}`;
+    if (method !== "GET") this.pendingReads.clear();
     const generation = this.session;
     const controller = new AbortController();
     const started = Date.now();
@@ -312,10 +316,11 @@ export class WoneyClient {
     return result;
   }
 
-  async verifyMfa(challengeToken: string, code: string): Promise<TokenPair> {
+  async verifyMfa(challengeToken: string, code: string, linkGoogle = false): Promise<TokenPair> {
     const pair = await this.request<TokenPair>("POST", "/v1/auth/mfa/verify", {
       challenge_token: challengeToken,
       code,
+      ...(linkGoogle ? { link_google: true } : {}),
     });
     this.startSession(pair);
     return pair;
@@ -369,8 +374,21 @@ export class WoneyClient {
 
   // --- users ---
 
+  // Only merge overlapping reads. A session change or a write disqualifies prior reads.
+  private pendingReads = new Map<string, Promise<unknown>>();
+  private coalesce<T>(key: string, load: () => Promise<T>): Promise<T> {
+    const id = this.session + ":" + key;
+    const running = this.pendingReads.get(id);
+    if (running) return running as Promise<T>;
+    const task = load().finally(() => {
+      if (this.pendingReads.get(id) === task) this.pendingReads.delete(id);
+    });
+    this.pendingReads.set(id, task);
+    return task;
+  }
+
   me() {
-    return this.request<UserResponse>("GET", "/v1/users/me", undefined, { auth: true });
+    return this.coalesce("me", () => this.request<UserResponse>("GET", "/v1/users/me", undefined, { auth: true }));
   }
 
   updateMe(displayName: string) {
@@ -396,7 +414,11 @@ export class WoneyClient {
     return result;
   }
 
-  async listOAuthProviders() {
+  listOAuthProviders() {
+    return this.coalesce("providers", () => this.fetchProviders());
+  }
+
+  private async fetchProviders() {
     const response = await this.request<{ providers: OAuthProvider[]; email_signup_available?: boolean }>("GET", "/v1/auth/oauth/providers");
     if (
       !Array.isArray(response?.providers) ||
@@ -415,11 +437,17 @@ export class WoneyClient {
   }
 
   googleSignInNonce() {
-    return this.request<{ nonce: string }>("POST", "/v1/auth/oauth/google/nonce", {});
+    return this.request<{ nonce: string; client_id?: string; email_signup_available?: boolean }>(
+      "POST", "/v1/auth/oauth/google/nonce", {},
+    );
   }
 
-  async loginWithGoogleIdToken(credential: string, intent: "signup" | "login") {
-    return this.request<MfaChallengeResponse>("POST", "/v1/auth/oauth/google/id-token", { credential, intent });
+  async loginWithGoogleIdToken(credential: string, intent: "signup" | "login", mobile = false) {
+    const result = await this.request<LoginResponse>(
+      "POST", "/v1/auth/oauth/google/id-token", { credential, intent, mobile },
+    );
+    if ("access_token" in result) this.startSession(result);
+    return result;
   }
 
   createMobileHandoff(challengeToken: string) {
@@ -428,10 +456,13 @@ export class WoneyClient {
     );
   }
 
-  claimMobileHandoff(pairingCode: string) {
-    return this.request<MfaChallengeResponse>("POST", "/v1/auth/oauth/claim", {
+  async claimMobileHandoff(pairingCode: string) {
+    const result = await this.request<LoginResponse>("POST", "/v1/auth/oauth/claim", {
       pairing_code: pairingCode.replace(/[\s-]/g, "").toUpperCase(),
+      accepts_session: true,
     });
+    if ("access_token" in result) this.startSession(result);
+    return result;
   }
 
   requestPasswordReset(email: string) {
@@ -459,12 +490,14 @@ export class WoneyClient {
     redirectUri?: string,
     intent?: "login" | "signup",
     state?: string | null,
+    mobile = false,
   ) {
     const result = await this.request<LoginResponse>("POST", `/v1/auth/oauth/${provider}/callback`, {
       code,
       redirect_uri: redirectUri,
       ...(intent ? { intent } : {}),
       ...(state ? { state } : {}),
+      ...(mobile ? { mobile } : {}),
     });
     if ("access_token" in result) this.startSession(result);
     return result;
@@ -473,7 +506,7 @@ export class WoneyClient {
   // --- households ---
 
   listHouseholds() {
-    return this.request<HouseholdResponse[]>("GET", "/v1/households/", undefined, { auth: true });
+    return this.coalesce("households", () => this.request<HouseholdResponse[]>("GET", "/v1/households/", undefined, { auth: true }));
   }
 
   createHousehold(name: string) {
@@ -690,11 +723,11 @@ export class WoneyClient {
     );
   }
 
-  listAccounts(householdId: string, includeHidden = false) {
+  listAccounts(householdId: string, includeHidden = false, movement = false) {
     const hidden = includeHidden ? "&include_hidden=true" : "";
     return this.request<AccountResponse[]>(
       "GET",
-      `/v1/connections/accounts?household_id=${householdId}${hidden}`,
+      `/v1/connections/accounts?household_id=${householdId}${hidden}${movement ? "&include_movement=true" : ""}`,
       undefined,
       { auth: true },
     );
@@ -966,8 +999,9 @@ export class WoneyClient {
     });
   }
 
-  contributeToGoal(goalId: string, amount: string) {
-    return this.request<GoalResponse>("POST", `/v1/goals/${goalId}/contribute`, { amount }, { auth: true });
+  contributeToGoal(goalId: string, amount: string, direction: "contribute" | "release" = "contribute", expectedAmount?: string) {
+    return this.request<GoalResponse>("POST", `/v1/goals/${goalId}/${direction}`,
+      { amount, expected_amount: expectedAmount }, { auth: true });
   }
 
   deleteGoal(goalId: string) {
@@ -985,7 +1019,7 @@ export class WoneyClient {
   // --- assistant ---
 
   getAISettings() {
-    return this.request<AISettings>("GET", "/v1/assistant/settings", undefined, { auth: true });
+    return this.coalesce("assistant-settings", () => this.request<AISettings>("GET", "/v1/assistant/settings", undefined, { auth: true }));
   }
 
   setAIEnabled(enabled: boolean, provider?: AISettings["provider"], generatedChat = false) {
@@ -1017,6 +1051,31 @@ export class WoneyClient {
     return recordViewSource(view, "fallback");
   }
 
+  chatLibrary(householdId: string) {
+    return this.request<ChatLibrary>("GET", `/v1/assistant/library/${encodeURIComponent(householdId)}`, undefined, { auth: true });
+  }
+
+  saveChatMemory(householdId: string, memory: ChatMemory | null) {
+    const path = `/v1/assistant/library/${encodeURIComponent(householdId)}/memory`;
+    return memory
+      ? this.request<ChatMemory>("PUT", path, memory, { auth: true })
+      : this.request<void>("DELETE", path, undefined, { auth: true });
+  }
+
+  saveChatProject(householdId: string, name: string, id?: string) {
+    const path = `/v1/assistant/library/${encodeURIComponent(householdId)}/projects`;
+    return this.request<ChatProject>(id ? "PATCH" : "POST", id ? path + "/" + encodeURIComponent(id) : path, { name }, { auth: true });
+  }
+
+  deleteChatProject(householdId: string, id: string) {
+    const path = `/v1/assistant/library/${encodeURIComponent(householdId)}/projects/${encodeURIComponent(id)}`;
+    return this.request<void>("DELETE", path, undefined, { auth: true });
+  }
+
+  organizeChat(id: string, changes: { title?: string; project_id?: string | null; pinned?: boolean }) {
+    return this.request<ConversationResponse>("PATCH", `/v1/assistant/conversations/${encodeURIComponent(id)}`, changes, { auth: true });
+  }
+
   listConversations(householdId: string) {
     return this.request<ConversationResponse[]>(
       "GET",
@@ -1039,11 +1098,11 @@ export class WoneyClient {
     return this.request<void>("DELETE", `/v1/assistant/conversations/${id}`, undefined, { auth: true });
   }
 
-  createConversation(householdId: string, title?: string) {
+  createConversation(householdId: string, title?: string, projectId?: string | null) {
     return this.request<ConversationResponse>(
       "POST",
       "/v1/assistant/conversations",
-      { household_id: householdId, title },
+      { household_id: householdId, title, project_id: projectId },
       { auth: true },
     );
   }
