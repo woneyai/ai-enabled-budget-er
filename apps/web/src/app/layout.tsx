@@ -46,6 +46,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en-CA" suppressHydrationWarning>
       <head>
+        {process.env.NEXT_PUBLIC_API_URL && (
+          <link rel="preconnect" href={process.env.NEXT_PUBLIC_API_URL} crossOrigin="use-credentials" />
+        )}
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
       </head>
       <body>
