@@ -3,14 +3,14 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  analyzeView,
+  analyzeView, recurringPayments, spendingChanges,
   defaultView,
   type AccountResponse,
   type TransactionResponse,
   type ViewSpec,
 } from "@woney/api-client";
 import { CashFlowSankey } from "@/components/charts/CashFlowSankey";
-import { ReportBody, ViewControls } from "@/components/Explore";
+import { ReportBody, ChartPicker } from "@/components/Explore";
 import { InsightsSkeleton } from "@/components/Skeleton";
 import { AppShell } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -22,7 +22,6 @@ export default function InsightsPage() {
   const [household, setHousehold] = useState("");
   const [rows, setRows] = useState<TransactionResponse[]>([]);
   const [accounts, setAccounts] = useState<AccountResponse[]>([]);
-  const [account, pick] = useState("");
   const [worth, setWorth] = useState<Record<string, string | null>>({});
   const [view, change] = useState<ViewSpec>(() => defaultView());
   const [error, fail] = useState("");
@@ -68,13 +67,16 @@ export default function InsightsPage() {
     };
   }, [load]);
   const data = useMemo(
-    () => analyzeView(account ? rows.filter((t) => t.account_id === account) : rows, view),
-    [account, rows, view],
+    () => analyzeView(rows, view), [rows, view],
   );
+  const comparisons = useMemo(() => spendingChanges(rows, view.currency, view.from, view.to), [rows, view.currency, view.from, view.to]);
+  const recurring = useMemo(() => recurringPayments(rows, view.currency, view.to || defaultView().to), [rows, view.currency, view.to]);
+  const currencies = Array.from(new Set(["CAD", "USD", view.currency, ...accounts.map(a => a.currency)])).filter(c => c !== "XXX");
+  const money = (n: number) => formatMoney(n, view.currency);
+  const signed = (n: number) => (n > 0 ? "+" : "") + money(n);
   const simpleDays = [7, 30, 90, 365].find((days) => {
     const v = defaultView(view.currency, days);
     return (
-      !account &&
       !view.query &&
       !view.exclude &&
       !view.compare &&
@@ -92,7 +94,7 @@ export default function InsightsPage() {
       <div className="page-header">
         <div>
           <h1>Insights</h1>
-          <p>Includes transfers and excludes investments. Each currency is shown separately.</p>
+          <p>Track spending changes and spot regular payments.</p>
         </div>
         <div className="chart-picker" role="group" aria-label="Period">
           {[7, 30, 90, 365, 0].map((n) => {
@@ -121,34 +123,43 @@ export default function InsightsPage() {
         <InsightsSkeleton />
       ) : (
         <>
-          <ViewControls
-            rows={rows}
-            view={view}
-            change={change}
-            extra={!!account}
-            reset={() => {
-              change(defaultView(view.currency));
-              pick("");
-            }}
-          >
-            <label>
-              Account
-              <select value={account} onChange={(e) => pick(e.target.value)}>
-                <option value="">All accounts</option>
-                {accounts.map((a) => (
-                  <option value={a.id} key={a.id}>
-                    {a.display_name || a.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </ViewControls>
-          {account && (
-            <p>
-              {accounts.find((a) => a.id === account)?.display_name ||
-                accounts.find((a) => a.id === account)?.name}
-            </p>
-          )}
+          <div className="choice-row insight-select">
+            <select value={view.currency} aria-label="Report currency" onChange={e => change({...view, currency:e.target.value})}>
+              {currencies.map(code => <option key={code}>{code}</option>)}
+            </select>
+            <span className="scope-line">{view.from ? view.from + " – " + view.to : "All available dates"}</span>
+          </div>
+          <div className="insight-panels">
+            <section className="tile insight-change">
+              <h2>What changed</h2>
+              {comparisons ? <>
+                <strong>{money(comparisons.current)} spent</strong>
+                {comparisons.comparable ? <>
+                  <p>{signed(comparisons.change)} vs. the previous period</p>
+                  {comparisons.changes.slice(0, 4).map(c =>
+                    <div className="comparison" key={c.name}>
+                      <span>{c.name}<small>{money(c.past)} → {money(c.current)}</small></span>
+                      <b className={c.change > 0 ? "loss" : "gain"}>{signed(c.change)}</b>
+                    </div>)}
+                  {!comparisons.changes.length && <p>Category totals held steady.</p>}
+                </> : <p>Activity in both periods is needed to compare spending.</p>}
+              </> : <p>Pick a period to compare it with the same number of days before it.</p>}
+              <small>Recorded debits, excluding tagged transfers, card payments and investments. Gaps in imported records affect comparisons.</small>
+            </section>
+            <section className="tile">
+              <h2>Possible recurring payments</h2>
+              {recurring.slice(0, 4).map(r => <div className="comparison" key={r.id}>
+                <span>{r.name}<small>{r.interval} · Last paid {r.date}</small></span>
+                <b>{money(r.amount)}{r.previous !== r.amount && <small>Was {money(r.previous)}</small>}</b>
+              </div>)}
+              {!recurring.length && <p>No recent weekly or monthly pattern found.</p>}
+              <small>Based on three regularly spaced payments to the same merchant from one account in the past 120 days.</small>
+            </section>
+          </div>
+          <div className="page-header">
+            <div><h2>Cash flow</h2><p>Includes transfers and excludes investments.</p></div>
+            <ChartPicker view={view} change={change} kinds={["line", "sankey"]} />
+          </div>
           <div className="tile report-paper">
             <ReportBody
               view={view}
