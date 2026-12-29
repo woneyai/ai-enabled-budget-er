@@ -109,6 +109,8 @@ async def test_single_sign_on_roundtrip(client, monkeypatch, provider):
         audience = "fixture-client"
         email = None  # Existing subject must not depend on first-use profile fields.
     result = await attempt("login")
+    if provider in ("google", "apple"):
+        assert "access_token" in result.json() and "challenge_token" not in result.json()
     _, tokens = await complete_mfa_if_needed(client, result)
     headers = {"Authorization": f"Bearer {tokens['access_token']}"}
     again = await client.get("/v1/users/me", headers=headers)
