@@ -48,28 +48,6 @@ export function formatMoney(amount: string | number | null, currency = "CAD"): s
   return new Intl.NumberFormat("en-CA", { style: "currency", currency, currencyDisplay: "code" }).format(Number(amount));
 }
 
-export function passwordScore(password: string): {
-  score: 0 | 1 | 2 | 3 | 4;
-  label: string;
-  checks: { id: string; label: string; ok: boolean }[];
-} {
-  const checks = [
-    { id: "len", label: "At least 10 characters", ok: password.length >= 10 },
-    { id: "upper", label: "One uppercase letter", ok: /[A-Z]/.test(password) },
-    { id: "lower", label: "One lowercase letter", ok: /[a-z]/.test(password) },
-    {
-      id: "numsym",
-      label: "A number or symbol",
-      ok: /[0-9]/.test(password) || /[^A-Za-z0-9]/.test(password),
-    },
-  ];
-  const passed = checks.filter((c) => c.ok).length;
-  const score = Math.min(4, passed) as 0 | 1 | 2 | 3 | 4;
-  const label =
-    score <= 1 ? "Weak" : score === 2 ? "Fair" : score === 3 ? "Good" : "Strong";
-  return { score, label, checks };
-}
-
 export function isInvestment(account: AccountResponse) {
   return account.provider === "snaptrade" || /^(investment|brokerage|securities)$/i.test(account.type);
 }
