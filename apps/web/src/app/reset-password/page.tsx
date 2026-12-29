@@ -6,10 +6,10 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AuthBrand } from "@/components/AuthBrand";
 import { AuthAlert, ENTER_EASE, FadeIn } from "@/components/MotionEnter";
-import { PasswordStrength } from "@/components/ui";
+import { PasswordChecks } from "@/components/PasswordChecks";
 import { api } from "@/lib/api";
 import { authErrorMessage, getApiStatus } from "@/lib/errors";
-import { passwordScore } from "@/lib/ui";
+import { passwordScore } from "@woney/api-client";
 
 export default function ResetPasswordPage() {
   const router = useRouter();
@@ -21,7 +21,7 @@ export default function ResetPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
-  const strength = useMemo(() => passwordScore(password), [password]);
+  const strength = useMemo(() => passwordScore(password, confirm), [password, confirm]);
 
   useEffect(() => {
     // Keep the link in component memory only. Strict Mode can run this effect
@@ -49,12 +49,8 @@ export default function ResetPasswordPage() {
       setError("This reset link is missing a token. Request a new one from the sign-in page.");
       return;
     }
-    if (strength.score < 3) {
-      setError("Choose a stronger password before continuing.");
-      return;
-    }
-    if (password !== confirm) {
-      setError("Passwords do not match.");
+    if (!strength.valid) {
+      setError("Complete each password requirement before continuing.");
       return;
     }
     saving.current = true;
@@ -69,6 +65,8 @@ export default function ResetPasswordPage() {
       const status = getApiStatus(err);
       if (status === 408 || !status) {
         setError("We couldn’t confirm the update. Try signing in with your new password first.");
+      } else if (status === 409) {
+        setError("Choose a password you haven’t used for Woney before.");
       } else if (status === 400) {
         setError("Check that your password is strong and this link is still valid. Request a new link if needed.");
       } else {
@@ -102,7 +100,7 @@ export default function ResetPasswordPage() {
                   {done
                     ? "You’re all set. Redirecting you to sign in…"
                     : token === null ? "Opening your link…" : token
-                      ? "Enter a new password for your account."
+                      ? "Choose a password you haven’t used for Woney before."
                       : "Reopen the link from your email or request a new one."}
                 </p>
                 {!done && token && (
@@ -114,14 +112,14 @@ export default function ResetPasswordPage() {
                         name="new-password"
                         type="password"
                         autoComplete="new-password"
+                        aria-describedby="password-checks"
                         minLength={10}
-                        maxLength={128}
                         value={password}
                         onChange={(e) => { setPassword(e.target.value); setError(null); }}
                         required
                         autoFocus
                       />
-                      <PasswordStrength password={password} />
+                      <PasswordChecks checks={strength.checks} />
                     </div>
                     <div className="field">
                       <label htmlFor="confirm">Confirm password</label>
@@ -130,8 +128,8 @@ export default function ResetPasswordPage() {
                         name="confirm-password"
                         type="password"
                         autoComplete="new-password"
+                        aria-describedby="password-checks"
                         minLength={10}
-                        maxLength={128}
                         value={confirm}
                         onChange={(e) => { setConfirm(e.target.value); setError(null); }}
                         required
@@ -139,7 +137,7 @@ export default function ResetPasswordPage() {
                     </div>
                     <button
                       className="btn btn-primary btn-block"
-                      disabled={busy || strength.score < 3}
+                      disabled={busy || !strength.valid}
                     >
                       {busy ? "Saving…" : "Update password"}
                     </button>
