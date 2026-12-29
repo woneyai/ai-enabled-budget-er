@@ -14,7 +14,8 @@ import {
   type TransactionResponse,
   type PeriodSummary,
 } from "@woney/api-client";
-import { BankLogo } from "@/components/BankLogo";
+import { AccountList } from "@/components/AccountList";
+import { accountPreview, bankingMovement, direction, portfolioSeries } from "@woney/api-client";
 import { DashboardSkeleton } from "@/components/Skeleton";
 import { AppShell, CategoryIcon } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -26,6 +27,7 @@ type Overview = {
   household: string;
   name: string;
   accounts: AccountResponse[];
+  extrasLoaded: boolean;
   goals: GoalResponse[];
   holdings: HoldingResponse[];
   activity: TransactionResponse[];
@@ -46,7 +48,7 @@ function CashSummary({ overview, masked }: { overview: Overview; masked: boolean
       ? "CAD"
       : currencies[0];
   const [result, setResult] = useState<{
-    overview: Overview;
+    scope: AccountResponse[];
     currency: string;
     data: PeriodSummary | null;
   }>();
@@ -57,17 +59,17 @@ function CashSummary({ overview, masked }: { overview: Overview; masked: boolean
     api
       .getPeriodSummary(overview.household, 30, currency)
       .then((data) => {
-        if (current) setResult({ overview, currency, data: data.currency === currency ? data : null });
+        if (current) setResult({ scope: overview.accounts, currency, data: data.currency === currency ? data : null });
       })
       .catch(() => {
-        if (current) setResult({ overview, currency, data: null });
+        if (current) setResult({ scope: overview.accounts, currency, data: null });
       });
     return () => {
       current = false;
     };
-  }, [overview, currency, masked, retry]);
+  }, [overview.accounts, overview.household, currency, masked, retry]);
   if (!currency) return null;
-  const summary = result?.overview === overview && result.currency === currency ? result.data : undefined;
+  const summary = result?.scope === overview.accounts && result.currency === currency ? result.data : undefined;
   const scale = Math.max(1, Number(summary?.income_total || 0), Number(summary?.spending_total || 0));
   return (
     <section>
@@ -156,23 +158,33 @@ export default function DashboardPage() {
         previous?.user === me.id && previous.household === household ? previous : null,
       );
       if (!household) throw new Error("No household");
-      const [accounts, activity, goals, holdings] = await Promise.all([
-        api.listAccounts(household),
-        api.listTransactions(household, 10),
-        api.listGoals(household),
-        api.listHoldings(household),
-      ]);
+      const core = Promise.all([api.listAccounts(household, false, true), api.listTransactions(household, 10)]);
+      // Let the ledger and cash report start while the optional sections are still loading.
+      const extras = Promise.allSettled([api.listGoals(household), api.listHoldings(household)]);
+      const [accounts, activity] = await core;
       if (request !== version.current) return;
       const visible = accounts.filter((a) => !a.hidden && a.sync_status !== "disconnected");
       const ids = new Set(visible.map((a) => a.id));
-      setData({
+      const overview: Overview = {
         user: me.id,
         household,
         name: me.display_name.trim().split(/\s+/)[0],
         accounts: visible,
-        goals: goals.filter((g) => g.status === "active"),
-        holdings: holdings.items.filter((h) => ids.has(h.account_id)),
+        extrasLoaded: false, goals: [], holdings: [],
         activity: activity.items.filter((t) => ids.has(t.account_id)),
+      };
+      setData(overview);
+      const [goals, holdings] = await extras;
+      if (request !== version.current) return;
+      for (const result of [goals, holdings]) {
+        if (result.status === "rejected" && isUnauthorized(result.reason)) throw result.reason;
+      }
+      if (goals.status === "rejected" || holdings.status === "rejected")
+        setError("Some details are unavailable. Refresh to try again.");
+      setData({
+        ...overview, extrasLoaded: true,
+        goals: goals.status === "fulfilled" ? goals.value.filter(g => g.status === "active") : [],
+        holdings: holdings.status === "fulfilled" ? holdings.value.items.filter(h => ids.has(h.account_id)) : [],
       });
     } catch (err) {
       if (request !== version.current) return;
@@ -196,7 +208,7 @@ export default function DashboardPage() {
     { label: "Banking", rows: data?.accounts.filter((a) => !isInvestment(a)) ?? [] },
     { label: "Investments", rows: data?.accounts.filter((a) => isInvestment(a)) ?? [] },
   ]
-    .map((s) => ({ label: s.label, groups: balanceGroups(s.rows) }))
+    .map((s) => ({ ...s, groups: balanceGroups(s.rows) }))
     .filter((s) => s.groups.length);
   return (
     <AppShell householdId={data?.household} onRefresh={load}>
@@ -214,7 +226,7 @@ export default function DashboardPage() {
           <div className="page-header overview-head">
             <h1>{data.name ? "Hello, " + data.name : "Overview"}</h1>
             <Link className="btn btn-primary" href="/connect">
-              Add activity
+              Add an activity
             </Link>
           </div>
           <section className="ledger" aria-label="Balances" aria-busy={pending}>
@@ -293,14 +305,35 @@ export default function DashboardPage() {
               )}
             </div>
           </section>
-          {sections.length > 1 && (
+          {sections.length > 0 && (
             <div className="asset-split">
               {sections.map((s) => (
                 <div key={s.label}>
                   <span>{s.label}</span>
-                  {s.groups.map((t) => (
-                    <b key={t.currency}>{formatMoney(t.amount, t.currency)}</b>
-                  ))}
+                  {s.groups.map((t) => {
+                    const banking = s.label === "Banking";
+                    const latest = banking ? bankingMovement(s.rows, data.activity, t.currency) : null;
+                    const series = banking || masked ? null : portfolioSeries(s.rows, data.holdings, t.currency);
+                    const shift = series?.change ?? latest ?? 0;
+                    return (
+                      <div className="asset-day" key={t.currency}>
+                        <div>
+                          <b>{formatMoney(t.amount, t.currency)}</b>
+                          {!masked && <small className={shift > 0 ? "gain" : shift < 0 ? "loss" : ""}>
+                            {banking ? latest != null ? direction(latest) + " Last transaction · " +
+                              showMoney(latest, t.currency) : "No recent transaction"
+                              : !data.extrasLoaded ? "Checking prices…" : series ? series.label + " · " + series.date : "Waiting for price history"}
+                          </small>}
+                        </div>
+                        {series && <svg viewBox="0 0 100 36" role="img"
+                          className={shift < 0 ? "loss" : "gain"}
+                          aria-label={`Price change of current ${t.currency} holdings through ${series.date}, ${series.label}`}>
+                          <title>Current holdings at observed prices · {series.points[0].date} to {series.date}</title>
+                          <path d={series.line} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>}
+                      </div>
+                    );
+                  })}
                 </div>
               ))}
             </div>
@@ -308,7 +341,7 @@ export default function DashboardPage() {
           {!masked && data.accounts.length > 0 && (
             <InlineReport
               householdId={data.household}
-              source={data}
+              source={data.accounts}
               currency={data.accounts.find((a) => !isInvestment(a))?.currency}
             />
           )}
@@ -316,38 +349,10 @@ export default function DashboardPage() {
             <div>
               {data.accounts.length > 0 && (
                 <section>
-                  <h2>Accounts</h2>
-                  <CollectionView
-                    items={data.accounts}
-                    name={(a) => a.display_name || a.name}
-                    amount={(a) => a.balance}
-                    masked={masked}
-                  >
-                    {(rows) => (
-                      <div className="list-card">
-                        {rows.map((a) => (
-                          <Link className="book-row" href={"/accounts/" + a.id} key={a.id}>
-                            <BankLogo institutionName={a.institution_name || a.name} size={38} />
-                            <span>
-                              {a.display_name || a.name}
-                              <small>
-                                {a.provider === "demo" ? "Demo" : a.institution_name || a.type}
-                                {a.masked_number && " ••" + a.masked_number}
-                                {a.sync_status === "reauth" ? " · Sign in again in Account"
-                                  : a.sync_status === "pending" ? " · Sync pending"
-                                    : needsSync(a) && " · Refresh needed"}
-                              </small>
-                            </span>
-                            <b>
-                              {a.provider === "csv" && a.balance == null
-                                ? "Activity only"
-                                : formatMoney(a.balance, a.currency)}
-                            </b>
-                          </Link>
-                        ))}
-                      </div>
-                    )}
-                  </CollectionView>
+                  <h2>Accounts {data.accounts.length > 5 && <Link href="/accounts">Show all</Link>}</h2>
+                  {data.accounts.length > 5 && totals.length > 1 && !masked &&
+                    <p className="scope-line">Largest balances in each currency</p>}
+                  <AccountList rows={accountPreview(data.accounts)} masked={masked} />
                 </section>
               )}
               <section>
@@ -380,7 +385,7 @@ export default function DashboardPage() {
               <CashSummary overview={data} masked={masked} />
               <section>
                 <h2>
-                  Goals <Link href="/goals">{data.goals.length ? "Manage" : "Set a goal"}</Link>
+                  Savings goals <Link href="/goals">{data.goals.length || !data.extrasLoaded || error ? "Manage" : "Set a goal"}</Link>
                 </h2>
                 <CollectionView
                   items={data.goals}
@@ -392,7 +397,8 @@ export default function DashboardPage() {
                     <div className="list-card">
                       {!data.goals.length && (
                         <p className="empty-state">
-                          Choose a target and a date to see how much to save each month.
+                          {!data.extrasLoaded ? "Loading goals…" : error ? "Check your goals in Plan." :
+                            "Choose a target and a date to see how much to save each month."}
                         </p>
                       )}
                       {rows.map((g) => (
@@ -400,6 +406,7 @@ export default function DashboardPage() {
                           <b>{g.name}</b>
                           {!masked && <progress aria-label={g.name} value={g.progress_pct} max={100} />}
                           <small>
+                            {!masked && Math.round(g.progress_pct) + "% · "}
                             {formatMoney(g.current_amount, g.currency)} of{" "}
                             {formatMoney(g.target_amount, g.currency)}
                           </small>
