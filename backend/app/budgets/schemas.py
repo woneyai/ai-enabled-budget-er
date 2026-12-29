@@ -7,6 +7,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validat
 
 
 class BudgetCreateRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     household_id: uuid.UUID
     name: str = Field(default="Monthly budget", min_length=1, max_length=120)
     mode: str = Field(default="flexible", pattern="^(flexible|zero_based)$")
@@ -64,9 +66,10 @@ class BudgetAllocation(BaseModel):
 
 
 class BudgetPlanRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     household_id: uuid.UUID
+    name: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")
     currency: str = Field(pattern="^[a-zA-Z]{3}$")
     budget_id: uuid.UUID | None = None
     revision: str | None = Field(default=None, min_length=1, max_length=64)
