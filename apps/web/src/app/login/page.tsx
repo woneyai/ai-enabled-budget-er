@@ -13,6 +13,7 @@ import { api } from "@/lib/api";
 import { kickoffBankSync } from "@/lib/bankSync";
 import { authErrorMessage, sanitizeUserMessage } from "@/lib/errors";
 import { mfaChallengeHref } from "@/lib/mfaChallenge";
+import styles from "@/components/SignIn.module.css";
 
 function LoginInner() {
   const router = useRouter();
@@ -75,7 +76,8 @@ function LoginInner() {
               ) : (
                 <>
                   <p className="sub">Continue here, then enter the pairing code in the Woney app on your own phone.</p>
-                  <SsoButtons providers={matching} intent={signup ? "signup" : "login"} loading={ssoLoading} mobile />
+                  <SsoButtons providers={matching} intent={signup ? "signup" : "login"} loading={ssoLoading}
+                    autoStart={params.get("start") === "1" ? via : undefined} mobile />
                 </>
               )}
               <p className="alt"><Link href="/login">Sign in on the web instead</Link></p>
@@ -96,8 +98,8 @@ function LoginInner() {
         <section className="auth-panel">
           <FadeIn y={10} className="auth-card">
             <h1>Welcome back</h1>
-            <p className="sub">{open === false
-              ? "Woney is in private beta. Sign in with your existing account."
+            <p className="sub" id="sign-in-note">{open === false
+              ? "Private beta · Existing accounts only"
               : "Sign in to your Woney account"}</p>
             {failed ? <SignInRetry retry={retry} disabled={busy} /> :
               <SsoButtons providers={providers} intent="login" loading={ssoLoading} disabled={busy} />}
@@ -132,10 +134,11 @@ function LoginInner() {
                 {busy ? "Signing in…" : "Sign in"}
               </button>
             </form>
-            <p className="muted" style={{ marginTop: 16 }}>
+            <div className={styles.actions}>
               <Link href="/forgot-password">Forgot password?</Link>
-              {open === true && <>{" · "}<Link href="/register">Create account</Link></>}
-            </p>
+              {open === true ? <Link href="/register">Create account</Link> :
+                <button type="button" disabled aria-describedby="sign-in-note">Create account</button>}
+            </div>
           </FadeIn>
         </section>
       </div>
