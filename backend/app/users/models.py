@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, String, Text, Uuid, false
+from sqlalchemy import BigInteger, Boolean, DateTime, Index, String, Text, Uuid, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -13,6 +13,8 @@ def utcnow() -> datetime:
 
 class User(Base):
     __tablename__ = "users"
+    # Match the production uniqueness guarantee in migration 0007.
+    __table_args__ = (Index("ix_users_oauth", "oauth_provider", "oauth_subject", unique=True),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
