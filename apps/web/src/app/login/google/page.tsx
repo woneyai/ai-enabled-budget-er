@@ -6,6 +6,7 @@ import { AuthBrand } from "@/components/AuthBrand";
 import { FadeIn } from "@/components/MotionEnter";
 import { SignInWait } from "@/components/SignInOptions";
 import { api } from "@/lib/api";
+import { afterSignIn } from "@/lib/afterSignIn";
 import { authErrorMessage, getApiStatus } from "@/lib/errors";
 import { mfaChallengeHref } from "@/lib/mfaChallenge";
 
@@ -21,7 +22,7 @@ type Identity = {
   prompt: (notify: (notice: { isSkippedMoment?: () => boolean }) => void) => void;
 };
 
-type Phase = "loading" | "ready" | "choosing" | "help" | "selected" | "verifying" | "failed" | "closed";
+type Phase = "loading" | "ready" | "choosing" | "help" | "verifying" | "failed" | "closed";
 
 // This document is loaded by full navigation so the GIS script never shares
 // a document with the password, authenticator or pairing code.
@@ -29,18 +30,14 @@ export default function GooglePage() {
   const button = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const proceed = useRef<(() => void) | null>(null);
-  const action = useRef<HTMLButtonElement>(null);
   const [phase, setPhase] = useState<Phase>("loading");
   const [mobileBack, setMobileBack] = useState("");
-
-  useEffect(() => {
-    if (phase === "selected") action.current?.focus({ preventScroll: true });
-  }, [phase]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const intent = params.get("intent") === "signup" ? "signup" : "login";
     const pairing = params.get("mobile") === "1";
+    const promptOnLoad = params.get("prompt") === "1";
     if (pairing) setMobileBack("/login?mobile=google&intent=" + intent);
     let active = true;
     let submitted = false;
@@ -78,10 +75,9 @@ export default function GooglePage() {
       selected = true;
       window.clearTimeout(chooserTimer);
       resize?.disconnect();
-      // Keep the credential only in this document until explicit confirmation.
-      // Never decode, display, or persist it. Woney verifies it server-side.
-      proceed.current = () => finish(credential);
-      setPhase("selected");
+      // Selecting the account in Google's own chooser is the confirmation.
+      // Never decode, display or persist the credential.
+      void finish(credential);
     }
 
     async function finish(credential: string) {
@@ -91,9 +87,17 @@ export default function GooglePage() {
       window.clearTimeout(expiry);
       setPhase("verifying");
       try {
-        const result = await api.loginWithGoogleIdToken(credential, intent);
-        if (!isMfaChallenge(result)) throw new Error();
-        if (active) window.location.replace(mfaChallengeHref(result, intent === "signup", pairing));
+        const result = await api.loginWithGoogleIdToken(credential, intent, pairing);
+        if (!active) return;
+        if (isMfaChallenge(result)) {
+          window.location.replace(mfaChallengeHref(result, intent === "signup", pairing));
+        } else if (pairing) {
+          await api.logout();
+          throw new Error();
+        } else {
+          // Leave the isolated Google document before rendering financial data.
+          window.location.replace(afterSignIn());
+        }
       } catch (err) {
         if (!active) return;
         setPhase("failed");
@@ -103,18 +107,41 @@ export default function GooglePage() {
     }
 
     async function prepare() {
-      const options = await api.listOAuthProviders();
+      // A normal handoff already checked the provider. The one-use nonce
+      // endpoint also validates the current origin and active client ID.
+      const options = promptOnLoad ? null : await api.listOAuthProviders();
       if (!active) return;
-      if (intent === "signup" && options.email_signup_available === false) {
+      if (intent === "signup" && options && options.email_signup_available !== true) {
         setPhase("closed");
         setError("New registrations are paused during the private beta.");
         return;
       }
-      const google = options.providers.find(p => p.id === "google" && p.enabled);
-      const clientId = google?.client_id;
-      if (!clientId || !clientId.endsWith(".apps.googleusercontent.com")) return fail();
-      const { nonce } = await api.googleSignInNonce();
+      const google = options?.providers.find(p => p.id === "google" && p.enabled);
+      if (options && !google?.client_id) return fail();
+      const challenge = api.googleSignInNonce();
+      const sdk = new Promise<void>((resolve, reject) => {
+        script.src = "https://accounts.google.com/gsi/client";
+        script.async = true;
+        script.onerror = () => reject(new Error());
+        script.onload = () => {
+          window.clearTimeout(timeout);
+          resolve();
+        };
+        timeout = window.setTimeout(() => reject(new Error()), 20_000);
+        document.head.appendChild(script);
+      });
+      const [current] = await Promise.all([challenge, sdk]);
+      const { nonce } = current;
       if (!active || !nonce) return fail();
+      const fallback = !current.client_id && !google ? await api.listOAuthProviders() : options;
+      if (!active) return;
+      if (intent === "signup" && (current.email_signup_available ?? fallback?.email_signup_available) !== true) {
+        setPhase("closed");
+        setError("New registrations are paused during the private beta.");
+        return;
+      }
+      const clientId = current.client_id ?? fallback?.providers.find(p => p.id === "google" && p.enabled)?.client_id;
+      if (!clientId?.endsWith(".apps.googleusercontent.com")) return fail();
       // The server accepts the single-use challenge for ten minutes.
       expiry = window.setTimeout(() => {
         if (!active || submitted) return;
@@ -124,10 +151,7 @@ export default function GooglePage() {
         setPhase("failed");
         setError("Your Google sign-in expired. Please try again.");
       }, 10 * 60_000);
-      script.src = "https://accounts.google.com/gsi/client";
-      script.async = true;
-      script.onerror = fail;
-      script.onload = () => {
+      function showGoogle(clientId: string) {
         if (!active || !button.current) return;
         const identity = (window as Window & { google?: { accounts?: { id?: Identity } } }).google?.accounts?.id;
         if (!identity) return fail();
@@ -167,13 +191,18 @@ export default function GooglePage() {
           };
           window.clearTimeout(timeout);
           setPhase("ready");
+          // The supported One Tap prompt is optional. Browsers may suppress
+          // it, so keep Google's standard account button usable throughout.
+          if (promptOnLoad) {
+            try {
+              identity.prompt(() => {});
+            } catch { /* The standard button remains available. */ }
+          }
         } catch {
           fail();
         }
-      };
-      // Only time the external script here. The API bounds its own startup.
-      timeout = window.setTimeout(fail, 20_000);
-      document.head.appendChild(script);
+      }
+      showGoogle(clientId);
     }
 
     prepare().catch(fail);
@@ -208,24 +237,16 @@ export default function GooglePage() {
               <h1>Sign in with Google</h1>
               <p className="sub">{mobileBack
                 ? "Continue only if you started sign-in on your phone. You’ll get a pairing code for the Woney app."
-                : "Choose your Google account, then continue to verification."}</p>
-              <div className="google-account" ref={button} hidden={!!error || phase === "selected" || phase === "verifying"} />
-              {(phase === "selected" || phase === "verifying") && (
-                <div className="google-confirmed" role="status">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-                    <circle cx="12" cy="12" r="10" /><path d="m7 12 3 3 7-7" />
-                  </svg>
-                  Google account selected
-                </div>
-              )}
+                : "Choose the Google account you use with Woney."}</p>
+              <div className="google-account" ref={button} hidden={!!error || phase === "verifying"} />
               {error && <p className="error" role="alert">{error}</p>}
               {phase === "help" && (
                 <p className="muted" role="status">
                   No Google prompt? Allow pop-ups for Woney and choose your account above, or try Continue in Chrome or Safari.
                 </p>
               )}
-              {phase !== "closed" && (
-                <button ref={action} type="button" className="btn btn-primary"
+              {phase !== "closed" && phase !== "ready" && (
+                <button type="button" className="btn btn-primary"
                   disabled={phase === "loading" || phase === "choosing" || phase === "verifying"}
                   onClick={() => phase === "failed" ? window.location.reload() : proceed.current?.()}>
                   {phase === "loading" ? <SignInWait label="Preparing Google sign-in…" />
