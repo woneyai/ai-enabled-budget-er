@@ -15,7 +15,12 @@ import {
 import { api } from "@/lib/api";
 import { formatMoney, isInvestment } from "@/lib/ui";
 import { useAssistantMode } from "./AIOption";
-import { CashFlowChart } from "./charts/CashFlowChart";
+import dynamic from "next/dynamic";
+
+// Keep the charting library out of Home, the Activity list and sign-in navigation.
+const CashFlowChart = dynamic(() => import("./charts/CashFlowChart").then(m => m.CashFlowChart), {
+  loading: () => <div style={{minHeight: 300}} role="status">Loading timeline…</div>,
+});
 import { FlowDiagram } from "./charts/CashFlowSankey";
 
 export type Report = ReturnType<typeof analyzeView>;
@@ -27,12 +32,18 @@ export function Prompt({
   view,
   change,
   labels,
+  resolveLabels,
+  onApplying,
+  unavailable,
   localOnly = false,
   placeholder = "Uber Eats vs other restaurants last month",
 }: {
   view: ViewSpec;
   change: (v: ViewSpec) => void;
   labels: string[];
+  resolveLabels?: () => Promise<string[]>;
+  onApplying?: (busy: boolean) => void;
+  unavailable?: boolean;
   localOnly?: boolean;
   placeholder?: string;
 }) {
@@ -49,11 +60,14 @@ export function Prompt({
       className="view-prompt"
       onSubmit={async (e) => {
         e.preventDefault();
-        if (!value.trim() || busy) return;
+        if (!value.trim() || busy || unavailable) return;
         wait(true);
+        onApplying?.(true);
         fail("");
         try {
-          const next = await api.promptView(value, view, labels, ai);
+          const available = resolveLabels ? await resolveLabels() : labels;
+          if (latest.current !== view) return fail("Filters changed. Apply again to use the new selection.");
+          const next = await api.promptView(value, view, available, ai);
           if (latest.current !== view)
             return fail("Filters changed. Apply again to use the new selection.");
           if (JSON.stringify(next) === JSON.stringify(view))
@@ -64,6 +78,7 @@ export function Prompt({
           fail(err instanceof Error ? err.message : "Check the filters.");
         } finally {
           wait(false);
+          onApplying?.(false);
         }
       }}
     >
@@ -75,13 +90,22 @@ export function Prompt({
           maxLength={300}
           value={value}
           readOnly={busy}
+          aria-description="Press Tab to fill the suggested question, then press Tab again to move on."
+          onKeyDown={e => {
+            if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
+                !value && placeholder && !busy && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              edit(placeholder);
+              fail("");
+            }
+          }}
           onChange={(e) => {
             edit(e.target.value);
             fail("");
           }}
         />
       </label>
-      <button className="btn btn-primary" disabled={!value.trim() || busy}>
+      <button className="btn btn-primary" disabled={!value.trim() || busy || unavailable}>
         {busy ? "Applying…" : "Apply"}
       </button>
       {feedback && <small role="status">{feedback}</small>}
@@ -91,7 +115,7 @@ export function Prompt({
 export function ChartPicker({
   view,
   change,
-  kinds = ["bar", "pie", "line", "sankey", "list"],
+  kinds = ["list", "bar", "pie", "line", "sankey"],
 }: {
   view: ViewSpec;
   change: (v: ViewSpec) => void;
@@ -128,11 +152,18 @@ export function describeView(v: ViewSpec) {
     .filter(Boolean)
     .join(" · ");
 }
+function reportLabels(rows: TransactionResponse[]) {
+  return Array.from(new Set(rows.flatMap(r => [merchantLabel(r), r.category_name || ""]).filter(Boolean)));
+}
+
 export function ViewControls({
   view,
   change,
   reset,
   rows,
+  completeRows,
+  onApplying,
+  unavailable,
   children,
   mixed = false,
   localOnly = false,
@@ -142,17 +173,16 @@ export function ViewControls({
   change: (v: ViewSpec) => void;
   reset: () => void;
   rows: TransactionResponse[];
+  completeRows?: () => Promise<TransactionResponse[]>;
+  onApplying?: (busy: boolean) => void;
+  unavailable?: boolean;
   children?: ReactNode;
   mixed?: boolean;
   localOnly?: boolean;
   extra?: boolean;
 }) {
   const [open, toggle] = useState(false);
-  const labels = useMemo(
-    () =>
-      Array.from(new Set(rows.flatMap((r) => [merchantLabel(r), r.category_name || ""]).filter(Boolean))),
-    [rows],
-  );
+  const labels = useMemo(() => reportLabels(rows), [rows]);
   const currencies = Array.from(
     new Set(["CAD", "USD", view.currency, ...rows.map((r) => r.currency)]),
   ).filter((c) => c && c !== "XXX");
@@ -179,7 +209,9 @@ export function ViewControls({
   }
   return (
     <div className="report-controls">
-      <Prompt view={view} change={update} labels={labels} localOnly={localOnly} />
+      <Prompt view={view} change={update} labels={labels} localOnly={localOnly}
+        onApplying={onApplying} unavailable={unavailable}
+        resolveLabels={completeRows ? async () => reportLabels(await completeRows()) : undefined} />
       <div className="choice-row">
         <ChartPicker view={view} change={update} />
         <select
@@ -293,6 +325,8 @@ export function Breakdown({
   const total = data.reduce((a, b) => a + cents(b), 0);
   const max = data.reduce((a, b) => Math.max(a, cents(b)), 1);
   const [all, expand] = useState(false);
+  const [selected, select] = useState<number | null>(null);
+  useEffect(() => { select(null); expand(false); }, [currency, pie, data]);
   if (total <= 0) return <p className="muted">No amounts in this view.</p>;
   const slices =
     data.length <= 8
@@ -307,6 +341,9 @@ export function Breakdown({
     angle += (360 * cents(r)) / total;
     return colors[i] + " " + start + "deg " + angle + "deg";
   });
+  const shown = pie && !all ? slices : all ? data : data.slice(0, 10);
+  const active = selected == null ? null : shown[selected];
+  const pick = (i: number) => select(i === selected ? null : i);
   return (
     <div className={pie ? "distribution" : "allocation"}>
       {pie && (
@@ -314,13 +351,24 @@ export function Breakdown({
           className="wheel"
           style={{ background: "conic-gradient(" + stops.join(",") + ")" }}
           aria-hidden
+          onClick={event => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            const x = (event.clientX - rect.left) / rect.width - .5;
+            const y = (event.clientY - rect.top) / rect.height - .5;
+            if (Math.hypot(x, y) < .35) return select(null);
+            const value = ((Math.atan2(x, -y) / (Math.PI * 2) + 1) % 1) * total;
+            let sum = 0;
+            const i = slices.findIndex(r => (sum += cents(r)) > value);
+            if (i >= 0) { expand(false); pick(i); }
+          }}
         >
-          <span>{formatMoney(total / 100, currency)}</span>
+          <span>{active ? ((100 * cents(active)) / total).toFixed(1) + "%" : formatMoney(total / 100, currency)}</span>
         </div>
       )}
       <div>
-        {(pie && !all ? slices : all ? data : data.slice(0, 10)).map((r, i) => (
-          <div className="measure" key={i}>
+        {active && <p className="slice-info" role="status">{active.name} · {formatMoney(active.amount, currency)} · {((100 * cents(active)) / total).toFixed(1)}%</p>}
+        {shown.map((r, i) => (
+          <button type="button" className="measure" key={i} aria-pressed={selected === i} onClick={() => pick(i)}>
             <span>
               {pie && <i style={{ background: colors[Math.min(i, 7)] }} />}
               {r.name}
@@ -331,10 +379,10 @@ export function Breakdown({
             ) : (
               <progress aria-label={r.name} max={max} value={Math.max(0, cents(r))} />
             )}
-          </div>
+          </button>
         ))}
         {data.length > (pie ? 8 : 10) && (
-          <button className="text-action" onClick={() => expand(!all)}>
+          <button className="text-action" onClick={() => { select(null); expand(!all); }}>
             {all ? "Show less" : "View all " + data.length}
           </button>
         )}

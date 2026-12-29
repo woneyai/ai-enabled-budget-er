@@ -1,9 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { defaultView, normalizePrompt, type NamedAmount, type ViewSpec } from "@woney/api-client";
+import { defaultView, normalizePrompt, planProgress, type NamedAmount, type ViewSpec } from "@woney/api-client";
 import { Breakdown, ChartPicker, Prompt } from "./Explore";
 import { formatMoney } from "@/lib/ui";
+import styles from "./Plan.module.css";
+
+export function PlanMeter({ label, state }: { label: string; state: ReturnType<typeof planProgress> }) {
+  return (
+    <progress aria-label={label} aria-valuetext={state.label} className={styles.meter}
+      data-tone={state.tone} max={100} value={state.fill} />
+  );
+}
 
 export const initialPlan = (currency = ""): ViewSpec => ({ ...defaultView(currency, 0), chart: "list" });
 
@@ -14,10 +22,10 @@ export function PlanHeader({ goals = false, children }: { goals?: boolean; child
         <h1>Plan</h1>
         <nav aria-label="Planning">
           <Link href="/plan" aria-current={!goals ? "page" : undefined}>
-            Monthly budget
+            Budgets
           </Link>
           <Link href="/goals" aria-current={goals ? "page" : undefined}>
-            Goals
+            Savings goals
           </Link>
         </nav>
       </div>
@@ -63,48 +71,34 @@ export function PlanView({
     <section className="plan-view">
       {totals.map(({ currency, target, current, planned }) => {
         const left = target - current;
+        const state = planProgress(current, target, goals);
         const unassigned = !view.query && !view.status && planned != null ? planned - target : 0;
         return (
-          <section key={currency} className="tile plan-total">
+          <section key={currency} className={`tile plan-total ${styles.total}`}>
             <div>
               <div>
                 <span>
                   {view.query || view.status ? "Filtered · " : ""}
-                  {goals ? "Remaining to fund" : left < 0 ? "Over budget" : unassigned ? "Left in targets" : "Left to spend"}
+                  {goals ? "Remaining to fund" : left < 0 ? "Over budget" : unassigned ? "Left in buckets" : "Left this month"}
                 </span>
                 <strong>{formatMoney(Math.abs(left) / 100, currency)}</strong>
               </div>
               <span>
-                {formatMoney(current / 100, currency)} {goals ? "saved" : "spent"} of{" "}
+                <b data-tone={state.tone}>{state.label}</b><br />
+                {formatMoney(Math.abs(current) / 100, currency)} {goals ? "saved" : current < 0 ? "credited" : "spent"} of{" "}
                 {formatMoney(target / 100, currency)}
               </span>
             </div>
-            <progress
-              aria-label={goals ? "Goal progress" : "Budget used"}
-              max={Math.max(1, target)}
-              value={Math.max(0, current)}
-            />
+            <PlanMeter label={goals ? "Savings goal progress" : "Budget used"} state={state} />
             {unassigned > 0 && planned != null && (
               <p className="muted">
                 {formatMoney(unassigned / 100, currency)} unassigned from {formatMoney(planned / 100, currency)}
               </p>
             )}
-            {view.chart !== "list" && (
-              <>
-                <h2>{goals ? "Goal targets" : "Budget allocation"}</h2>
-                <Breakdown data={groups[currency]} currency={currency} pie={view.chart === "pie"} />
-              </>
-            )}
           </section>
         );
       })}
-      <Prompt
-        view={view}
-        change={update}
-        placeholder={goals ? "Show high priority goals as bars" : "Show over budget categories as a list"}
-        labels={labels}
-      />
-      <div className="choice-row">
+      <div className={`choice-row ${styles.filters}`}>
         <ChartPicker view={view} change={update} kinds={["list", "bar", "pie"]} />
         <input
           placeholder={goals ? "Find a goal" : "Find a category"}
@@ -139,6 +133,17 @@ export function PlanView({
           Reset
         </button>
       </div>
+      <details className={styles.prompt}>
+        <summary>Filter with a question</summary>
+        <Prompt view={view} change={update} labels={labels}
+          placeholder={goals ? "Show high priority goals as bars" : "Show over budget categories as a list"} />
+      </details>
+      {view.chart !== "list" && totals.map(({ currency }) => (
+        <section className="tile" key={currency}>
+          <h2>{goals ? "Savings goal targets" : "Bucket limits"} · {currency}</h2>
+          <Breakdown data={groups[currency]} currency={currency} pie={view.chart === "pie"} />
+        </section>
+      ))}
     </section>
   );
 }

@@ -16,7 +16,6 @@ import {
   syncMyBanks,
   type BankSyncState,
 } from "@/lib/bankSync";
-import { passwordScore } from "@/lib/ui";
 
 export { CategoryIcon };
 
@@ -139,6 +138,7 @@ export function AppShell({
         <nav aria-label="Account navigation">
           {LINKS.map((l, i) => {
             const active =
+              (l.href === "/dashboard" && (pathname === "/accounts" || pathname.startsWith("/accounts/"))) ||
               (l.href === "/plan" && ["/goals","/budgets"].includes(pathname)) || pathname === l.href || Boolean(pathname?.startsWith(l.href + "/"));
             return (
               <Link
@@ -216,47 +216,6 @@ function RefreshIcon() {
         strokeLinejoin="round"
       />
     </svg>
-  );
-}
-
-export function PasswordStrength({ password }: { password: string }) {
-  const reduce = useReducedMotion();
-  const { score, label, checks } = passwordScore(password);
-  if (!password) return null;
-  return (
-    <motion.div
-      className="pw-meter"
-      initial={reduce ? false : { opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: reduce ? 0 : 0.22, ease: PAGE_EASE }}
-    >
-      <div className="pw-meter-bars" data-score={score}>
-        {[1, 2, 3, 4].map((i) => (
-          <motion.span
-            key={i}
-            className={i <= score ? "on" : ""}
-            animate={
-              reduce
-                ? undefined
-                : i <= score
-                  ? { scaleY: [0.85, 1], opacity: [0.7, 1] }
-                  : { scaleY: 1, opacity: 1 }
-            }
-            transition={{ duration: reduce ? 0 : 0.18, ease: PAGE_EASE }}
-          />
-        ))}
-      </div>
-      <div className="pw-meter-label">
-        Strength: <strong>{label}</strong>
-      </div>
-      <ul className="pw-checks">
-        {checks.map((c) => (
-          <li key={c.id} className={c.ok ? "ok" : ""}>
-            {c.ok ? "✓" : "○"} {c.label}
-          </li>
-        ))}
-      </ul>
-    </motion.div>
   );
 }
 
