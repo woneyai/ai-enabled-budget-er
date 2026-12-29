@@ -6,7 +6,8 @@ import "../../../packages/api-client/tests/budgetDraft.test.mjs";
 import { allowCloudAI, bankSyncLabel, canManageBank, manageBanksUrl, cashReportRows, connectUrl, dayLabel, flowCurrencies, initialRowSelection, isInvestment, monthlyTargets, outdated, statementType, syncedAt, validGoalAmount } from "../src/mobile.ts";
 import { analyzeView, assistantReportPrompt, defaultView, parseViewPrompt } from "../../../packages/api-client/src/explore.ts";
 import { aiDisclosure, aiProviderName, normalizePrompt, recordViewSource, splitReply, suggestionLabel, viewSourceText } from "../../../packages/api-client/src/assistant.ts";
-import { money, passwordScore } from "../src/theme.ts";
+import { money } from "../src/theme.ts";
+import { passwordScore } from "../../../packages/api-client/src/passwords.ts";
 import { KeychainUnavailable, SecureTokenStorage } from "../src/session.ts";
 
 function device(entries = {}) {
@@ -188,6 +189,12 @@ test("budget search includes split labels while actuals and remaining amounts st
 test("registration feedback includes length, casing and number or symbol", () => {
   assert.equal(passwordScore("long example Phrase").score, 4);
   assert.equal(passwordScore("thelowercase").score, 2);
+  assert.equal(passwordScore("Aa9!").valid, false);
+  assert.equal(passwordScore("a".repeat(128) + "Z").valid, false);
+  assert.equal(passwordScore("abcDefghi🙂").valid, true);
+  assert.equal(passwordScore("abcDefgh🙂").valid, false);
+  assert.equal(passwordScore("valid-phrase", "different-value").valid, false);
+  assert.equal(passwordScore("valid-phrase", "valid-phrase").valid, true);
 });
 
 test("document selection accepts only PDF/CSV and checks known file sizes before upload", () => {
