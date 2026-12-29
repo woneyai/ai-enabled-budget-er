@@ -55,7 +55,7 @@ export default function OAuthCallbackPage() {
           return;
         }
         const result = await api.loginWithOAuthCode(
-          pending.provider, code, pending.redirect, pending.intent, state,
+          pending.provider, code, pending.redirect, pending.intent, state, pending.mobile,
         );
         if (pending.mobile && !isMfaChallenge(result)) {
           await api.logout();
