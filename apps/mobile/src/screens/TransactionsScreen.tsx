@@ -4,22 +4,21 @@ import { analyzeView, defaultView, suggestedCategory, suggestionLabel, type Tran
 import { api } from "../api";
 import { Action, Choice, Field, Link, Notice, Page, TransactionLine, ui } from "../components/Ledger";
 import { colors, money } from "../theme";
-import { dayLabel } from "../mobile";
+import { dayLabel, cashReportRows } from "../mobile";
 import { failure, outcomeUnknown, useAction, useData } from "./data";
-import { currenciesFor, labelsFor } from "./InsightsScreen";
-import { ViewControls } from "../components/ViewControls";
+import { Analysis, currenciesFor, labelsFor } from "./InsightsScreen";
+import { Segments, ViewControls } from "../components/ViewControls";
 
-const pageSize = 25;
+const pageSize = 20;
 
 type Props = {
   householdId: string;
   onChanged: () => void;
   onConnect: () => void;
-  onUpload: () => void;
-  onInsights: (view: ViewSpec) => void;
 };
 
-export function TransactionsScreen({ householdId, onChanged, onConnect, onUpload, onInsights }: Props) {
+export function TransactionsScreen({ householdId, onChanged, onConnect }: Props) {
+  const [expanded, expand] = useState(false);
   const [review, setReview] = useState(false);
   const initial = { ...defaultView("", 0), chart: "list" as const };
   const [view, setView] = useState<ViewSpec>(initial);
@@ -29,17 +28,24 @@ export function TransactionsScreen({ householdId, onChanged, onConnect, onUpload
   const [selected, setSelected] = useState("");
   const [feedback, setFeedback] = useState("");
   const update = useAction();
-  const resource = useData(useCallback(() => api.listAllTransactions(householdId), [householdId]));
-  const all = resource.data ?? [];
+  const [needLabels, prepare] = useState(false);
+  const full = needLabels || expanded || review || JSON.stringify(view) !== JSON.stringify(initial);
+  const charting = view.chart !== "list";
+  const resource = useData(useCallback(async () => {
+    if (!full) return api.listTransactions(householdId, pageSize);
+    const items = charting ? await cashReportRows(api, householdId) : await api.listAllTransactions(householdId);
+    return {items, total:items.length};
+  }, [householdId, full, charting]), householdId + (charting ? "/cash" : full ? "/all" : "/preview"));
+  const all = resource.data?.items ?? [];
   const rows = useMemo(() => analyzeView(review ? all.filter((row) => row.needs_review) : all, view).items,
     [all, review, view]);
   const list = { ...resource, data: resource.data && {
-    items: rows.slice(offset, offset + pageSize), total: rows.length,
+    items: rows.slice(offset, offset + pageSize), total: full ? rows.length : resource.data.total,
   } };
   const filtered = review || offset || JSON.stringify(view) !== JSON.stringify(initial);
 
   function change(next: ViewSpec) {
-    if (next.chart !== "list") return onInsights(next);
+    if (next.chart !== "list" && !next.currency) next = { ...next, currency: all[0]?.currency || "CAD" };
     setView(next);
     setDraft(next.query);
     setOffset(0);
@@ -58,12 +64,22 @@ export function TransactionsScreen({ householdId, onChanged, onConnect, onUpload
     setOffset(start);
   }
 
+  if (view.chart !== "list") return (
+    <Page title="Activity" resource={resource}>
+      <Link label="Add an activity" onPress={onConnect} />
+      <Text style={ui.caption}>Cash activity only. Investment trades stay in the list.</Text>
+      {resource.data && <Analysis seed={view} rows={review ? all.filter(t => t.needs_review) : all} onList={change} />}
+      {!resource.data && <Link label="Back to list" onPress={() => change({...view, chart:"list"})} />}
+    </Page>
+  );
   return (
-    <Page title="Activity">
+    <Page key={expanded ? "all" : "preview"} title={expanded ? "Transactions" : "Activity"}>
       <View style={ui.between}>
-        <Link label="Statements" disabled={update.busy} onPress={onUpload} />
-        <Link label="View chart" onPress={() => onInsights({ ...view, chart: "bar" })} />
+        {expanded && <Link label="‹ Activity" disabled={update.busy} onPress={() => {expand(false); setOffset(0); setSelected("");}}/>}
+        <Link label="Add an activity" disabled={update.busy} onPress={onConnect} />
       </View>
+      <Segments values={["list","bar","pie","line","sankey"] as const} value={view.chart} labels={{line:"Timeline"}}
+        disabled={update.busy} onChange={chart => change({...view,chart})} />
       <View style={{ gap: 10 }}>
         <Field label="Find a transaction" placeholder="Search merchants" returnKeyType="search"
           autoCorrect={false} value={draft} onChangeText={setDraft} editable={!update.busy}
@@ -75,7 +91,8 @@ export function TransactionsScreen({ householdId, onChanged, onConnect, onUpload
         </View>
       </View>
       <ViewControls scope="activity" value={view} reset={initial} labels={labelsFor(all)}
-        currencies={["", ...currenciesFor(all)]} disabled={update.busy} onChange={change} />
+        currencies={["", ...currenciesFor(all)]} onAsk={() => prepare(true)}
+        disabled={update.busy || (needLabels && !resource.data)} onChange={change} />
       <Notice message={feedback} info />
       <Notice message={list.error} retry={list.refresh} />
       {list.busy && <Text accessibilityLiveRegion="polite" style={ui.detail}>Loading transactions…</Text>}
@@ -119,7 +136,9 @@ export function TransactionsScreen({ householdId, onChanged, onConnect, onUpload
               </View>
             ))}
           </View>
-          {(offset > 0 || list.data.total > pageSize) && <View style={ui.between}>
+          {!expanded && list.data.total > pageSize &&
+            <Link label="Show all transactions" disabled={update.busy} onPress={() => {expand(true); setSelected("");}} />}
+          {expanded && (offset > 0 || list.data.total > pageSize) && <View style={ui.between}>
             <Link label="Previous" disabled={offset === 0 || update.busy} onPress={() => filter(query, review, offset - pageSize)} />
             <Text style={ui.detail}>{offset + 1}–{offset + list.data.items.length} of {list.data.total}</Text>
             <Link label="Next" disabled={offset + pageSize >= list.data.total || update.busy}
