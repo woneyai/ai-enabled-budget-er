@@ -19,7 +19,7 @@ export function useSignInOptions() {
 
   return {
     providers: options?.providers ?? [],
-    open: options ? options.email_signup_available !== false : undefined,
+    open: options ? options.email_signup_available === true : undefined,
     loading: options === undefined,
     failed: options === null,
     retry: () => {

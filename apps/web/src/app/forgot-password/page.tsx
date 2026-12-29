@@ -36,7 +36,7 @@ export default function ForgotPasswordPage() {
       <div className="auth-shell">
         <AuthBrand
           headline="We’ll get you back in."
-          lede="Enter the email on your account and we’ll send a reset link when we can."
+          lede="Enter the email you use to sign in to Woney."
         />
         <section className="auth-panel">
           <FadeIn y={10} className="auth-card">
@@ -51,8 +51,8 @@ export default function ForgotPasswordPage() {
                 <h1>{sent ? "Check your email" : "Forgot password?"}</h1>
                 <p className="sub">
                   {sent
-                    ? "If an account exists for that address, you’ll get a link to choose a new password. It expires in about an hour."
-                    : "We’ll email you a secure link to reset your password."}
+                    ? "If this address has a Woney password, we’ll send a reset link. It expires in one hour."
+                    : "If you sign in through Google or Apple, use that provider to reset your password."}
                 </p>
                 {sent ? (
                   <>
@@ -91,9 +91,9 @@ export default function ForgotPasswordPage() {
               </motion.div>
             </AnimatePresence>
             <AuthAlert message={error} />
-            <p className="alt">
+            {!sent && <p className="alt">
               <Link href="/login">Back to sign in</Link>
-            </p>
+            </p>}
           </FadeIn>
         </section>
       </div>

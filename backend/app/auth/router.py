@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +13,7 @@ from app.auth.cookies import (
     set_refresh_cookie,
 )
 from app.auth.models import SecurityEvent
+from app.auth.passwords import encode_password, matches_password
 from app.auth.schemas import (
     GoogleIdentityRequest,
     LoginRequest,
@@ -40,11 +41,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.rate_limit import check_rate_limit
-from app.core.security import (
-    assert_password_strength,
-    hash_password,
-    verify_password,
-)
+from app.core.security import assert_password_strength
 from app.households.service import create_personal_household
 from app.users.models import User
 from app.users.schemas import UserResponse
@@ -110,7 +107,7 @@ async def register(body: RegisterRequest, db: DbDep, request: Request) -> User:
     _require_signup_email()
     user = User(
         email=body.email.lower(),
-        password_hash=hash_password(body.password),
+        password_hash=await encode_password(body.password),
         display_name=body.display_name,
         mfa_enabled=True,
     )
@@ -127,7 +124,7 @@ async def login(body: LoginRequest, db: DbDep, request: Request, response: Respo
     check_rate_limit(request, bucket="auth-login", limit=20, window_seconds=900)
     result = await db.execute(select(User).where(User.email == body.email.lower()))
     user = result.scalar_one_or_none()
-    if user is None or not user.password_hash or not verify_password(body.password, user.password_hash):
+    if user is None or not user.password_hash or not await matches_password(body.password, user.password_hash):
         await record_security_event(
             db,
             event_type="login_failed",
@@ -163,7 +160,7 @@ async def mfa_verify(
         )
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, MFA_CHALLENGE_EXPIRED_DETAIL)
     user, challenge = pending
-    if not await service.verify_login_mfa(db, user, challenge, body.code):
+    if not await service.verify_login_mfa(db, user, challenge, body.code, link_google=body.link_google):
         await record_security_event(
             db, event_type="mfa_verify_failed", user_id=user.id, request=request,
             meta={"reason": "bad_code"}, commit=True,
@@ -173,11 +170,13 @@ async def mfa_verify(
                 status.HTTP_401_UNAUTHORIZED, "Too many attempts. Request a new code."
             )
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid code")
-    pair = await _issue_and_set_cookie(db, response, request, user.id)
+    # Keep the challenge and account locked through session issuance. Commit
+    # consent, verification, the audit event and the new session together.
     await record_security_event(
-        db, event_type="mfa_verify_success", user_id=user.id, request=request, commit=True
+        db, event_type="mfa_verify_success", user_id=user.id, request=request,
+        meta={"linked_provider": "google"} if body.link_google else None,
     )
-    return pair
+    return await _issue_and_set_cookie(db, response, request, user.id)
 
 
 @router.post("/mfa/resend", response_model=MfaChallengeResponse)
@@ -188,7 +187,9 @@ async def mfa_resend(body: MfaResendRequest, db: DbDep, request: Request) -> Mfa
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, MFA_CHALLENGE_EXPIRED_DETAIL)
     if service.authenticator_enabled(pending[0]):
         raise HTTPException(409, "Use your authenticator app or a recovery code.")
-    return await service.issue_login_mfa_challenge(db, pending[0])
+    return await service.issue_login_mfa_challenge(
+        db, pending[0], google_link=pending[1].pending_google_link
+    )
 
 
 @router.post("/refresh", response_model=TokenPair)
@@ -305,7 +306,7 @@ async def mfa_disable(body: MfaDisableRequest, user: CurrentUser, db: DbDep, req
     if not user.mfa_enabled:
         return
     if user.password_hash:
-        if not body.password or not verify_password(body.password, user.password_hash):
+        if not body.password or not await matches_password(body.password, user.password_hash):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Password required to disable MFA")
     user.mfa_enabled = False
     await service.invalidate_challenges(db, user)
@@ -329,12 +330,12 @@ async def mfa_enable(user: CurrentUser, db: DbDep, request: Request) -> None:
 
 @router.post("/password-reset/request", response_model=PasswordResetRequestResponse)
 async def password_reset_request(
-    body: PasswordResetRequest, db: DbDep, request: Request
+    body: PasswordResetRequest, db: DbDep, request: Request, background: BackgroundTasks
 ) -> PasswordResetRequestResponse:
     check_rate_limit(request, bucket="auth-reset-request", limit=8, window_seconds=900)
     from app.auth.password_reset import request_password_reset
 
-    return await request_password_reset(db, body.email, request)
+    return await request_password_reset(db, body.email, request, background)
 
 
 @router.post("/password-reset/confirm", status_code=status.HTTP_204_NO_CONTENT)
@@ -381,13 +382,15 @@ async def _oauth_upsert_and_issue(
     display_name: str,
     intent: str = "login",
     google_email_verified: bool = False,
+    mobile: bool = False,
 ):
     # A provider subject persists across email changes. Keep the original
     # verified delivery address for an existing account.
     result = await db.execute(
-        select(User).where(User.oauth_provider == provider, User.oauth_subject == subject)
+        select(User).where(User.oauth_provider == provider, User.oauth_subject == subject).with_for_update()
     )
     user = result.scalar_one_or_none()
+    linked = user is not None
     if user is None:
         if not email:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Share an email to finish sign-up.")
@@ -398,10 +401,10 @@ async def _oauth_upsert_and_issue(
                 status.HTTP_409_CONFLICT,
                 "An account with this email already exists. Sign in instead.",
             )
-        if (user.oauth_provider, user.oauth_subject) != (provider, subject):
+        if not linked:
             # A previously verified password-only account may use Google
-            # as the first step. Never attach a subject by email, change a
-            # provider, or issue a session without fresh Woney verification.
+            # as the first step. Offer linking only with explicit consent
+            # and fresh Woney verification. Never switch an existing provider.
             if (
                 provider == "google" and google_email_verified and user.email == email
                 and user.password_hash and not user.oauth_provider and not user.oauth_subject
@@ -410,11 +413,31 @@ async def _oauth_upsert_and_issue(
                     SecurityEvent.event_type == "mfa_verify_success",
                 ).limit(1))
             ):
-                return await service.issue_login_mfa_challenge(db, user, oauth=True)
+                return await service.issue_login_mfa_challenge(
+                    db, user, oauth=True, google_link=service.google_link_proof(user, subject),
+                )
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 "Use the original sign-in method for this account.",
             )
+        # First sign-in creates the account before its email challenge completes.
+        # A matching subject alone cannot prove that the challenge was completed.
+        # Neither a matching address nor a previous password sign-in links a subject.
+        trusted = (google_email_verified and provider == "google") or provider == "apple"
+        if trusted and user.mfa_enabled and not service.authenticator_enabled(user):
+            verified_before = await db.scalar(select(SecurityEvent.id).where(
+                SecurityEvent.user_id == user.id,
+                SecurityEvent.event_type == "mfa_verify_success",
+            ).limit(1))
+            if verified_before:
+                if mobile:
+                    return await service.issue_provider_handoff(db, user)
+                await service.invalidate_challenges(db, user)
+                await record_security_event(
+                    db, event_type="oauth_login", user_id=user.id, request=request,
+                    meta={"provider": provider},
+                )
+                return await _issue_and_set_cookie(db, response, request, user.id)
     else:
         _require_signup_email()
         user = User(
@@ -428,7 +451,8 @@ async def _oauth_upsert_and_issue(
         db.add(user)
         await db.flush()
         await create_personal_household(db, user)
-    if user.mfa_enabled or get_settings().public_beta or google_email_verified:
+    if (user.mfa_enabled or service.authenticator_enabled(user) or get_settings().public_beta
+            or provider in {"google", "apple"} or mobile):
         return await service.issue_login_mfa_challenge(db, user, oauth=True)
     pair = await _issue_and_set_cookie(db, response, request, user.id)
     await record_security_event(
@@ -448,10 +472,14 @@ async def google_nonce(request: Request, response: Response, db: DbDep):
 
     response.headers["Cache-Control"] = "no-store"
     check_rate_limit(request, bucket="auth-google-nonce", limit=30, window_seconds=900)
-    return {"nonce": await issue_nonce(request, db)}
+    return {
+        "nonce": await issue_nonce(request, db),
+        "client_id": get_settings().google_identity_client_id,
+        "email_signup_available": _signup_available(),
+    }
 
 
-@router.post("/oauth/google/id-token", response_model=MfaChallengeResponse)
+@router.post("/oauth/google/id-token", response_model=TokenPair | MfaChallengeResponse)
 async def google_id_token(
     body: GoogleIdentityRequest, request: Request, response: Response, db: DbDep
 ):
@@ -464,7 +492,7 @@ async def google_id_token(
     return await _oauth_upsert_and_issue(
         db=db, request=request, response=response, provider="google",
         subject=claims["sub"], email=email, display_name=claims.get("name") or email.split("@")[0],
-        intent=body.intent, google_email_verified=True,
+        intent=body.intent, google_email_verified=True, mobile=body.mobile,
     )
 
 
@@ -477,13 +505,15 @@ async def oauth_handoff(
     return await service.pair_native_sign_in(db, body.challenge_token)
 
 
-@router.post("/oauth/claim", response_model=MfaChallengeResponse)
+@router.post("/oauth/claim", response_model=TokenPair | MfaChallengeResponse)
 async def oauth_claim(
     body: NativePairingRequest, db: DbDep, request: Request, response: Response
-) -> MfaChallengeResponse:
+) -> TokenPair | MfaChallengeResponse:
     response.headers["Cache-Control"] = "no-store"
     check_rate_limit(request, bucket="auth-claim", limit=10, window_seconds=900)
-    return await service.claim_native_sign_in(db, body.pairing_code)
+    return await service.claim_native_sign_in(
+        db, body.pairing_code, request.headers.get("user-agent"), accepts_session=body.accepts_session
+    )
 
 
 @router.post("/oauth/{provider}/callback", response_model=TokenPair | MfaChallengeResponse)
@@ -495,6 +525,7 @@ async def oauth_provider_callback(
     response: Response,
 ):
     """Exchange an authorization code for a Woney session (google | apple | microsoft)."""
+    response.headers["Cache-Control"] = "no-store"
     check_rate_limit(request, bucket="auth-oauth", limit=30, window_seconds=900)
     from app.auth.oauth import exchange_apple_code, exchange_google_code, exchange_microsoft_code
 
@@ -557,4 +588,5 @@ async def oauth_provider_callback(
         display_name=profile.get("name") or email.split("@")[0],
         intent=intent,
         google_email_verified=provider == "google" and profile.get("email_verified") is True,
+        mobile=body.get("mobile") is True,
     )

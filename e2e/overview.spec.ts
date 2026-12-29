@@ -207,7 +207,7 @@ test("account creation stays complete after a sign-in code failure", async ({pag
   await page.route("**/v1/**", route => {
     const url = new URL(route.request().url());
     if (url.origin !== "http://127.0.0.1:18127") return route.abort();
-    if (url.pathname === "/v1/auth/oauth/providers") return route.fulfill({json:{providers:[]}});
+    if (url.pathname === "/v1/auth/oauth/providers") return route.fulfill({json:{providers:[],email_signup_available:true}});
     attempts.push(url.pathname);
     if (url.pathname === "/v1/auth/register") return route.fulfill({status:201, json:{id:"sample"}});
     if (url.pathname === "/v1/auth/login" && attempts.length === 3) return route.fulfill({json:{

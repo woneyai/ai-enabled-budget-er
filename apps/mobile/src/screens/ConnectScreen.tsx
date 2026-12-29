@@ -61,7 +61,7 @@ export function ConnectScreen({ householdId, onReturn, onHome, onUpload }: {
   }
 
   return (
-    <Page title={beta ? "Add activity" : "Connect"} subtitle={!status.data ? "Checking available methods…" : beta
+    <Page title={beta ? "Add an activity" : "Connect"} subtitle={!status.data ? "Checking available methods…" : beta
       ? "Explore Woney with sample activity. Live bank connections are paused."
       : "Bank and brokerage links open in your browser. Use your Woney account and return here to check the connection."}>
       {beta && <View style={ui.form}>

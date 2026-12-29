@@ -1,0 +1,97 @@
+.controls,
+.line,
+.adjust {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.controls { margin: 10px 0 20px; }
+.controls select { max-width: 100%; min-height: 44px; }
+.controls select:first-child:not(:only-of-type) { min-width: 0; flex: 1 1 11rem; font-weight: 700; }
+.controls button { margin-left: auto; }
+.line { justify-content: space-between; gap: 4px 16px; }
+.filters.filters { gap: 10px; margin: 0; }
+.filters input { min-width: 0; flex: 1 1 140px; }
+.prompt { margin: 0 0 10px; }
+.prompt summary { cursor: pointer; color: var(--positive); padding: 12px 0; min-height: 44px; font-weight: 650; font-size: .9rem; }
+.prompt[open] { margin-bottom: 20px; }
+
+.total, .entry { --over: #a02d32; overflow-wrap: anywhere; }
+:global([data-theme="dark"]) .total, :global([data-theme="dark"]) .entry { --over: #f6a9a6; }
+.total > div > span { line-height: 1.65; }
+.total [data-tone], .entry [data-tone] { --tone: var(--positive); color: var(--tone); }
+.total [data-tone="warning"], .entry [data-tone="warning"] { --tone: var(--gold-deep); }
+.total [data-tone="danger"], .entry [data-tone="danger"] { --tone: var(--over); }
+progress.meter[data-tone] {
+  display: block;
+  appearance: none;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  accent-color: var(--tone);
+  overflow: hidden;
+  width: 100%;
+}
+progress.meter[data-tone]::-webkit-progress-value { background: var(--tone); }
+progress.meter[data-tone]::-moz-progress-bar { background: var(--tone); }
+.row.row { grid-template-columns: 44px minmax(0, 1fr); padding-block: 18px; }
+.entry { min-width: 0; }
+.entry progress { margin: 10px 0 7px; height: 7px; }
+.entry span, .entry small, .note { color: var(--muted); font-size: .88rem; line-height: 1.6; }
+.entry small { display: block; margin-top: 6px; }
+.editor {
+  width: min(560px, calc(100% - 24px));
+  max-height: 90dvh;
+  margin: auto;
+  border: 1px solid var(--border);
+  padding: 0;
+  border-radius: 22px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 72px #0a292333;
+  --inset: clamp(16px, 4vw, 28px);
+}
+.editor::backdrop { background: rgb(4 29 23 / 50%); }
+.editor form { display: flex; flex-direction: column; max-height: calc(90dvh - 2px); }
+.editor header, .editor footer, .fields { padding: 16px var(--inset); }
+.editor header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.editor h2 { margin: 0; }
+.editor footer { border-top: 1px solid var(--border); }
+.editor footer small { display: block; margin: 0 0 8px; }
+.fields { overflow: auto; overscroll-behavior: contain; padding-top: 4px; }
+.fields p { font-size: .9rem; margin: 12px 0 24px; }
+.fields .line { padding-bottom: 8px; font-size: .9rem; color: var(--muted); }
+.bucket {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(6.5rem, 32%);
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding: 6px 0;
+}
+.bucket label { display: flex; gap: 10px; align-items: center; min-height: 44px; overflow-wrap: anywhere; cursor: pointer; }
+.bucket input[type="checkbox"] {
+  width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; accent-color: var(--positive); appearance: auto;
+}
+.bucket input:not([type="checkbox"]) { width: 100%; min-width: 0; text-align: right; min-height: 44px; }
+.bucket small { grid-column: 1 / -1; color: var(--muted); }
+
+.tracker.tracker { grid-template-columns: repeat(auto-fit, minmax(min(100%, 370px), 1fr)); }
+.tracker > div { min-width: 0; overflow-wrap: anywhere; }
+.tracker h2 { margin: 4px 0; }
+.tracker svg { flex-shrink: 0; }
+.adjust { margin: 18px 0 10px; align-items: stretch; }
+.adjust input { flex: 1 1 100px; min-width: 0; width: 100%; }
+.adjust select { max-width: 100%; }
+.tracker details summary { color: var(--positive); cursor: pointer; font-weight: 650; padding: 12px 0; }
+@media (max-width: 560px) {
+  .controls button { margin-left: 0; }
+  .filters input, .filters select { width: auto; flex-grow: 1; }
+  .filters > div:first-child { width: 100%; }
+  .row.row { grid-template-columns: 1fr; }
+  .row > :first-child { display: none; }
+  .entry span { font-size: .82rem; }
+  .adjust button { flex-grow: 1; }
+  .tracker svg { width: 74px; height: 74px; }
+}

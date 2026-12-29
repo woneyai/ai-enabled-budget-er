@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Keyboard, Linking, ScrollView, Text, TextInput, View } from "react-native";
-import { ApiError, isMfaChallenge, type MfaChallengeResponse, type UserResponse } from "@woney/api-client";
+import { ActivityIndicator, Keyboard, Linking, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ApiError, isMfaChallenge, passwordScore, type MfaChallengeResponse, type UserResponse } from "@woney/api-client";
 import { api } from "../api";
 import { KeychainUnavailable } from "../session";
 import { Action, Engraving, Field, Link, Notice, ui, Wordmark } from "../components/Ledger";
 import { PasswordStrength } from "../components/ui";
-import { colors, passwordScore } from "../theme";
+import { colors } from "../theme";
 import { VerificationSetup } from "./VerificationSetup";
 import { webOrigin } from "../mobile";
 import { failure, outcomeUnknown, useAction, useData } from "./data";
@@ -73,11 +73,16 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
   const [name, setName] = useState("");
   const options = useData(useCallback(() => api.listOAuthProviders(), []));
   const signupClosed = options.data?.email_signup_available === false;
+  const signupOpen = options.data?.email_signup_available === true;
+  const availableProviders = options.data?.providers.filter(p =>
+    p.enabled && (p.auth_url || (p.id === "google" && p.client_id)) && ["google", "apple"].includes(p.id)
+  ) ?? (options.busy && !options.error ? [{ id: "google" }] : []);
   const [pairing, setPairing] = useState(false);
   const [welcome, setWelcome] = useState<UserResponse>();
   const newAccount = useRef(false);
   const [challenge, setChallenge] = useState<Challenge>();
   const [authenticator, setAuthenticator] = useState(false);
+  const [linkGoogle, setLinkGoogle] = useState(false);
   const [code, setCode] = useState("");
   const [note, setNote] = useState("");
   const action = useAction();
@@ -95,6 +100,7 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
     newAccount.current = false;
     scroll.current?.scrollTo({ y: 0, animated: false });
     setChallenge(undefined);
+    setLinkGoogle(false);
     setPassword("");
     setCode("");
     setNote("");
@@ -126,7 +132,7 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
   };
 
   function openProvider(provider: string) {
-    if (busy || (register && signupClosed) || !["google", "apple"].includes(provider)) return;
+    if (busy || (register && !signupOpen) || !availableProviders.some(p => p.id === provider)) return;
     Keyboard.dismiss();
     void action.run(provider, async () => {
       const origin = webOrigin(process.env.EXPO_PUBLIC_WEB_URL);
@@ -138,7 +144,7 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
       newAccount.current = register;
       const option = options.data?.providers.find(p => p.id === provider);
       const path = provider === "google" && option?.client_id && !option.auth_url
-        ? "/login/google?mobile=1" : "/login?mobile=" + provider;
+        ? "/login/google?mobile=1&prompt=1" : "/login?mobile=" + provider + "&start=1";
       await Linking.openURL(origin + path + "&intent=" + (register ? "signup" : "login"));
     }, () => {
       setPairing(false);
@@ -155,26 +161,37 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
         return;
       }
       Keyboard.dismiss();
+      let signedIn = false;
       void action.run("submit", async () => {
         const next = await api.claimMobileHandoff(code);
-        begin(next);
+        if (isMfaChallenge(next)) return begin(next);
+        signedIn = true;
+        show("login");
+        onSignedIn(await api.me());
       }, err => {
+        if (signedIn) {
+          onProfileError();
+          return "";
+        }
+        if (err instanceof KeychainUnavailable) {
+          show("login");
+          return "Woney couldn’t save this session. Unlock your device and sign in again.";
+        }
         setCode("");
         if (err instanceof ApiError && err.status === 429) return failure(err, "");
         return "Couldn’t pair this sign-in. Check your code or return to sign in and start again.";
       });
       return;
     }
-    if (register && signupClosed) return;
+    if (register && !signupOpen) return;
     const address = email.trim();
     if (!challenge && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
       action.setError("Enter an email address, including the domain.");
       emailInput.current?.focus();
       return;
     }
-    if (!challenge && !reset && (!password || (register &&
-        (password.length < 10 || password.length > 128 || passwordScore(password).score < 3)))) {
-      action.setError(register ? "Use 10–128 characters and meet at least three checks." : "Enter your password.");
+    if (!challenge && !reset && (!password || (register && !passwordScore(password).valid))) {
+      action.setError(register ? "Complete each password requirement." : "Enter your password.");
       passInput.current?.focus();
       return;
     }
@@ -191,7 +208,7 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
       if (reset) {
         await api.requestPasswordReset(address);
         show("login");
-        setNote("If the email matches an account, check your inbox for a reset link. Return here to sign in.");
+        setNote("If this address has a Woney password, we’ll send a reset link. It expires in one hour.");
         return;
       }
       if (register) {
@@ -200,7 +217,7 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
         setMode("login");
       }
       if (challenge) {
-        await api.verifyMfa(challenge.challenge_token, code.trim());
+        await api.verifyMfa(challenge.challenge_token, code.trim(), challenge.can_link_google === true && linkGoogle);
       } else {
         const result = await api.login(address, password);
         if (isMfaChallenge(result)) {
@@ -228,6 +245,10 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
         return "Your account was created. Sign in again to request your verification code.";
       }
       if (err instanceof ApiError) {
+        if (err.status === 409 && challenge && linkGoogle) {
+          show("login");
+          return "We couldn’t link Google. Please sign in again.";
+        }
         if (err.status === 409) return "This email already has an account. Sign in or reset your password.";
         if (err.status === 401) {
           if (challenge && /expired/i.test(err.detail)) {
@@ -254,8 +275,11 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
   );
 
   const title = pairing ? "Pair your phone" : challenge ? "Confirm it’s you" : register ? "Create an account" : reset ? "Reset password" : "Welcome back";
-  const button = pairing ? "Pair and continue" : challenge ? "Verify" : register ? "Create account" : reset ? "Send reset link" : "Sign in";
+  const button = pairing ? "Pair and continue" : challenge ? (linkGoogle ? "Verify and link Google" : "Verify")
+    : register ? "Create account" : reset ? "Send reset link" : "Sign in";
   const inline = challenge?.primary_method === "inline";
+  const linkDetail = authenticator ? "You can still use your password. Your authenticator remains required."
+    : "Skip email codes next time you use Google. Your password will still work.";
   return (
     <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" style={{ backgroundColor: colors.card }}
       contentContainerStyle={{ flexGrow: 1 }}>
@@ -279,6 +303,20 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
             {__DEV__ && inline && !authenticator && challenge.dev_code && (
               <Text style={ui.detail}>Development code {challenge.dev_code}</Text>
             )}
+            {challenge.can_link_google && (
+              <Pressable accessibilityRole="checkbox" accessibilityLabel="Link this Google account"
+                accessibilityState={{ checked: linkGoogle, disabled: busy }} accessibilityHint={linkDetail}
+                disabled={busy} style={[ui.row, { minHeight: 44, alignItems: "flex-start" }]}
+                onPress={() => setLinkGoogle(value => !value)}>
+                <Text style={{ fontSize: 21, color: linkGoogle ? colors.positive : colors.muted }}>
+                  {linkGoogle ? "☑" : "☐"}
+                </Text>
+                <View style={[ui.grow, { gap: 3 }]}>
+                  <Text style={ui.title}>Link this Google account</Text>
+                  <Text style={ui.detail}>{linkDetail}</Text>
+                </View>
+              </Pressable>
+            )}
             <Field ref={otpInput} label={authenticator ? "Authenticator or recovery code" : "Verification code"}
               value={code} onChangeText={change(setCode)} editable={!busy} maxLength={authenticator ? 32 : 6}
               keyboardType={authenticator ? "default" : "number-pad"} autoCapitalize="characters" autoCorrect={false}
@@ -287,12 +325,12 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
         ) : (
           <>
             {!reset && <>
-              {options.busy && !options.data && <Waiting label="Checking sign-in options…" />}
-              {signupClosed && <Text style={ui.detail}>Woney is in private beta. Sign in with your existing account.</Text>}
-              {register && <Text style={ui.detail}>We’ll send you a verification code, then you can add an authenticator app.</Text>}
-              {options.data?.providers.filter(p => p.enabled && (p.auth_url || (p.id === "google" && p.client_id)) && ["google", "apple"].includes(p.id)).map(p => (
+              <Text style={ui.detail}>{signupClosed ? "Private beta · Existing accounts only" : register
+                ? "We’ll send you a verification code, then you can add an authenticator app."
+                : "Sign in to your Woney account"}</Text>
+              {availableProviders.map(p => (
                 <Action key={p.id} label={"Continue with " + (p.id === "apple" ? "Apple" : "Google")} secondary
-                  disabled={busy} hint="Opens your browser. Return here to verify." busy={action.pending === p.id}
+                  disabled={busy || (register && !signupOpen)} hint="Opens your browser. Return here to pair your phone." busy={action.pending === p.id}
                   onPress={() => openProvider(p.id)} />
               ))}
               {options.error && <Notice message="Couldn’t check sign-in options. You can still try email." retry={options.refresh} />}
@@ -314,7 +352,8 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
         )}
         <Notice message={note} info />
         <Notice message={action.error} />
-        <Action label={button} busy={action.pending === "submit"} disabled={busy} onPress={submit} />
+        <Action label={button} busy={action.pending === "submit"}
+          disabled={busy || (register && (!signupOpen || !passwordScore(password).valid))} onPress={submit} />
         {challenge && !authenticator && (
           <Action label="Send a new code" disabled={busy} busy={action.pending === "resend"} secondary
             onPress={() => action.run("resend", async () => {
@@ -325,9 +364,9 @@ export function AuthScreen({ onSignedIn, onProfileError }: {
         )}
         {pairing || challenge || register || reset ?
           <Link label="Back to sign in" disabled={busy} onPress={() => show("login")} /> :
-          <View style={{ gap: 4 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <Link label="Forgot password?" disabled={busy} onPress={() => show("reset")} />
-            {!!options.data && !signupClosed && <Action label="Create an account" secondary disabled={busy || options.busy} onPress={() => show("register")} />}
+            <Link label="Create account" disabled={!signupOpen || busy || options.busy} onPress={() => show("register")} />
           </View>}
       </View>
     </ScrollView>

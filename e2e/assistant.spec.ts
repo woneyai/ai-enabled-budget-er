@@ -221,3 +221,82 @@ test("stale provider consent asks for review and an unavailable provider stays o
   await expect(page.getByText(/AI suggestions are currently unavailable/)).toBeVisible();
   await expect(toggle).toBeDisabled();
 });
+
+test("projects, pins and opt-in memory survive a reload and deletion preserves chats", async ({ page }) => {
+  await page.setViewportSize({ width: 1380, height: 860 });
+  const chat = { id: "one", title: "Travel costs", project_id: null as string | null, pinned: false };
+  let projects: { id: string; name: string }[] = [];
+  let memory: unknown = null;
+  await page.route("**/v1/**", route => {
+    const request = route.request();
+    const { pathname, origin } = new URL(request.url());
+    if (origin !== "http://127.0.0.1:18127") return route.abort();
+    const method = request.method();
+    const result = (json: unknown) => route.fulfill({ json });
+    switch (pathname) {
+      case "/v1/users/me": return result({ id: "user", display_name: "Maple", mfa_enabled: true });
+      case "/v1/households/": return result([{ id: "hh", name: "Maple" }]);
+      case "/v1/assistant/settings": return result({ enabled: false, available: false, generated_chat: true });
+      case "/v1/assistant/library/hh": return result({ projects, memory });
+      case "/v1/assistant/library/hh/projects":
+        projects = [{ id: "p1", name: request.postDataJSON().name }];
+        return result(projects[0]);
+      case "/v1/assistant/library/hh/projects/p1":
+        projects = [];
+        chat.project_id = null;
+        return route.fulfill({ status: 204 });
+      case "/v1/assistant/library/hh/memory":
+        memory = method === "DELETE" ? null : request.postDataJSON();
+        return memory ? result(memory) : route.fulfill({ status: 204 });
+      case "/v1/assistant/conversations": return result([chat]);
+      case "/v1/assistant/conversations/one":
+        Object.assign(chat, request.postDataJSON());
+        return result(chat);
+      default: return route.fulfill({ status: 404, json: {} });
+    }
+  });
+  await page.goto("/assistant");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const confirm = (name: string) => dialog.getByRole("button", { name, exact: true }).click();
+  await button("New project").click();
+  await dialog.getByLabel("Project name").fill("First home");
+  await confirm("Create project");
+  await expect(dialog).not.toBeVisible();
+  await button("All chats").click();
+  await button("Manage chat Travel costs").click();
+  await dialog.getByLabel("Chat title").fill("Deposit");
+  await dialog.getByLabel("Project").selectOption("p1");
+  await confirm("Save changes");
+  await expect(dialog).not.toBeVisible();
+  await button("Manage chat Deposit").click();
+  await confirm("Pin chat");
+  await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+  expect(chat.project_id).toBe("p1");
+  await page.getByRole("searchbox").fill("missing");
+  await expect(page.getByText("No matching chat titles.")).toBeVisible();
+  await page.getByRole("searchbox").fill("");
+  await page.getByRole("button", { name: /Memory.*Off/ }).click();
+  await dialog.getByLabel("Currency").selectOption("USD");
+  await dialog.getByLabel("Time range").selectOption("90");
+  await dialog.getByLabel("Report view").selectOption("pie");
+  await confirm("Save preferences");
+  await expect(dialog).not.toBeVisible();
+  expect(memory).toEqual({ currency: "USD", days: 90, chart: "pie" });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.reload();
+  await button("History").click();
+  await page.getByRole("button", { name: /Memory.*On/ }).click();
+  await expect(dialog.getByLabel("Currency")).toHaveValue("USD");
+  await confirm("Forget preferences");
+  await confirm("Forget preferences");
+  await expect(dialog).not.toBeVisible();
+  expect(memory).toBeNull();
+  await button("Edit project First home").click();
+  await confirm("Delete project");
+  await confirm("Delete project");
+  await expect(dialog).not.toBeVisible();
+  await expect(button("Deposit")).toBeVisible();
+  expect(chat.project_id).toBeNull();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+});

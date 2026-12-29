@@ -85,7 +85,7 @@ export function VerificationSetup({ user, onChanged, onContinue }: {
         <>
           {secret ? (
             <>
-              <Text style={ui.detail}>In your authenticator app, add a time-based account named Woney. Enter this private setup key.</Text>
+              <Text style={ui.detail}>Use any authenticator app that supports time-based codes (TOTP). Add Woney and enter this private setup key.</Text>
               <Text selectable style={[ui.title, { letterSpacing: 1 }]}>{secret}</Text>
               <Text style={ui.detail}>Come back here and enter the six-digit code from the app.</Text>
             </>
@@ -102,7 +102,7 @@ export function VerificationSetup({ user, onChanged, onContinue }: {
       ) : (
         <>
           <Text style={ui.detail}>{linked ? "Use your authenticator or a recovery code when signing in."
-            : user.mfa_enabled ? "Email verification is on. You can use an authenticator instead of email for future sign-ins."
+            : user.mfa_enabled ? "Add an authenticator to require a code at every sign-in, including Google or Apple."
             : "Protect your next sign-in with a code sent to your email."}</Text>
           <Action secondary={!onContinue} label={linked ? "Regenerate recovery codes" : user.mfa_enabled ? "Add authenticator app" : "Turn on email MFA"}
             onPress={start} disabled={busy} busy={busy} />

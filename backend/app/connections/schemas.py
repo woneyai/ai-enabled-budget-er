@@ -106,6 +106,7 @@ class AccountResponse(BaseModel):
     currency: str
     balance: Decimal | None
     provider: str
+    latest_amount: Decimal | None = None
     sync_status: str
     last_synced_at: datetime | None
     masked_number: str | None
@@ -159,6 +160,7 @@ class HoldingResponse(BaseModel):
     market_value: Decimal | None
     currency: str
     as_of: datetime | None = None
+    price_history: list[dict[str, str]] | None = None
 
 
 class HoldingListResponse(BaseModel):

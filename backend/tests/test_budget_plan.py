@@ -7,6 +7,9 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.budgets import service
+from app.connections.provider import ProviderTransaction
+from app.planner import service as planner
+from tests import test_budgets_goals_assistant as fixture_source
 from tests.test_budgets_goals_assistant import _setup
 
 
@@ -43,6 +46,82 @@ async def save(client, headers, plan):
     response = await client.post(PLAN, headers=headers, json=plan)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+async def test_budget_alternatives_keep_names_and_use_net_activity(client, register_payload, monkeypatch):
+    snapshot = fixture_source._snapshot()
+    for ref, description, amount in (
+        ("credit", "TIM HORTONS #1", "4.50"),
+        ("net-credit", "LOBLAWS", "8.50"),
+        ("transfer", "TRANSFER TO SAVINGS", "-1000"),
+        ("card", "CREDIT CARD PAYMENT", "-350"),
+        ("income reversal", "PAYROLL DEPOSIT", "-45"),
+    ):
+        snapshot.accounts[0].transactions.append(
+            ProviderTransaction(ref, date.today(), description, Decimal(amount), "CAD")
+        )
+    monkeypatch.setattr(fixture_source, "_snapshot", lambda: snapshot)
+    headers, ids, plan = await fixture_plan(client, register_payload)
+    a = await save(client, headers, {**plan, "name": "  Weekdays "})
+    b = await save(client, headers, {
+        **plan, "name": "Travel", "allocations": [branch(ids["dining"], "Meals", "5.00")],
+    })
+    assert a["id"] != b["id"] and a["name"] == "Weekdays" and b["name"] == "Travel"
+    groceries = next(row for row in a["categories"] if row["category_id"] == ids["groceries"])
+    assert Decimal(groceries["actual"]) == Decimal("-8.50")
+    assert Decimal(groceries["remaining"]) == Decimal("108.50")
+    assert Decimal(b["categories"][0]["actual"]) == Decimal("7.50")
+    assert Decimal(b["categories"][0]["remaining"]) == Decimal("-2.50")
+    renamed = await save(client, headers, {**edit(plan, a), "name": "Home"})
+    assert renamed["name"] == "Home"
+    assert renamed["allocations"] == a["allocations"]
+    assert (await client.post(PLAN, headers=headers, json={
+        **edit(plan, a), "name": "Stale rename",
+    })).status_code == 409
+    # Older Sankey clients don't send the name. They must preserve a rename
+    # made via the bucket editor, even when replacing all allocations.
+    older_client = await save(client, headers, edit(plan, renamed))
+    assert older_client["name"] == "Home" and older_client["allocations"] == renamed["allocations"]
+    assert (await client.get("/v1/budgets/" + b["id"], headers=headers)).json() == b
+    assert (await client.post(PLAN, headers=headers, json={**plan, "name": "   "})).status_code == 422
+    suggested = await client.post("/v1/budgets/", headers=headers, json={
+        "household_id": plan["household_id"], "propose_from_history": True,
+    })
+    detail = await client.get("/v1/budgets/" + suggested.json()["id"], headers=headers)
+    bucket, = detail.json()["categories"]
+    assert bucket["category_id"] == ids["dining"] and Decimal(bucket["target"]) == Decimal("2.50")
+
+
+async def test_virtual_savings_checked_adjustments_and_shared_query(client, register_payload, monkeypatch):
+    headers, hid = await _setup(client, register_payload)
+    body = {"household_id": hid, "name": "Moving", "current_amount": "25", "target_amount": "100"}
+    url = "/v1/goals/"
+    result = await client.post(url, headers=headers, json=body)
+    assert result.status_code == 201 and result.json()["progress_pct"] == 25
+    first = url + result.json()["id"]
+    for changes in ({"target_amount": "0.001"}, {"current_amount": "105"}):
+        assert (await client.post(url, headers=headers, json={**body, **changes})).status_code == 422
+    add = {"amount": "75", "expected_amount": "25.00"}
+    completed = await client.post(first + "/contribute", headers=headers, json=add)
+    assert completed.json()["status"] == "completed" and completed.json()["progress_pct"] == 100
+    assert (await client.post(first + "/contribute", headers=headers, json=add)).status_code == 409
+    assert (await client.post(first + "/release", headers=headers, json={"amount": "110"})).status_code == 400
+    released = await client.post(first + "/release", headers=headers, json={"amount": "26.50"})
+    assert released.json()["status"] == "active" and released.json()["progress_pct"] == 73.5
+    assert (await client.post(first + "/contribute", headers=headers, json={"amount": "27"})).status_code == 400
+    await client.post(url, headers=headers, json={**body, "name": "Travel"})
+    await client.post(url, headers=headers, json={**body, "name": "Other", "currency": "USD"})
+    calls = []
+    previous = planner.monthly_surplus
+
+    async def count(db, household, currency):
+        calls.append(currency)
+        return await previous(db, household, currency)
+
+    monkeypatch.setattr(planner, "monthly_surplus", count)
+    listed = await client.get(url, headers=headers, params={"household_id": hid})
+    assert len(listed.json()) == 3 and sorted(calls) == ["CAD", "USD"]
+    assert [g["progress_pct"] for g in listed.json()] == [73.5, 25, 25]
 
 
 async def test_split_plan_round_trip_actuals_and_replacement(client, register_payload):

@@ -49,11 +49,11 @@ export default function PairPage() {
     return (
       <main className="auth">
         <div className="auth-shell">
-          <AuthBrand headline="Back to your phone." lede="You’ll complete verification in the Woney app." />
+          <AuthBrand headline="Back to your phone." lede="Finish signing in on your own device." />
           <section className="auth-panel">
             <FadeIn y={10} className="auth-card">
               <h1>Pair your phone</h1>
-              <p className="sub">Enter this one-time pairing code in Woney, then verify your sign-in in the app.</p>
+              <p className="sub">Enter this one-time pairing code in the Woney app on your phone.</p>
               <p className="mono" aria-label="Pairing code" style={{ fontSize: "clamp(1.3rem, 6vw, 1.9rem)", color: "var(--text)" }}>
                 {pair.value.match(/.{4}/g)?.join("-")}
               </p>

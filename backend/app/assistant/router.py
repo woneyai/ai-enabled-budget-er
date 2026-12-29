@@ -4,12 +4,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assistant import service
 from app.assistant.categories import Suggestion, suggest_category
-from app.assistant.models import Conversation, Message
+from app.assistant.models import ChatMemory, ChatProject, Conversation, Message
 from app.assistant.privacy import redact_user_text
 from app.connections.service import get_transaction_for_user, user_in_household
 from app.core.config import get_settings
@@ -101,13 +101,113 @@ async def category_suggestion(body: SuggestCategoryRequest, user: CurrentUser, d
     return await suggest_category(db, user.id, household_id, transaction)
 
 
+ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+class ProjectInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: ProjectName
+
+
+class ProjectResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    name: str
+
+
+class MemoryPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+    currency: Literal["CAD", "USD", "EUR", "GBP", "JPY", "INR", "CNY", "AUD", "NZD", "CHF", "HKD"]
+    days: Literal[7, 30, 90, 365]
+    chart: Literal["bar", "pie", "line", "list", "sankey"]
+
+
+class ChatLibrary(BaseModel):
+    projects: list[ProjectResponse]
+    memory: MemoryPreferences | None
+
+
+async def _member(household_id: uuid.UUID, user: CurrentUser, db: DbDep) -> uuid.UUID:
+    if not await user_in_household(db, user.id, household_id):
+        raise HTTPException(404, "Household not found")
+    return household_id
+
+
+Household = Annotated[uuid.UUID, Depends(_member)]
+
+
+async def _project(project_id: uuid.UUID, household_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession):
+    project = await db.scalar(select(ChatProject).where(
+        ChatProject.id == project_id, ChatProject.household_id == household_id, ChatProject.user_id == user_id,
+    ).with_for_update())
+    if project is None:
+        raise HTTPException(404, "Project not found")
+    return project
+
+
+@router.get("/library/{household_id}")
+async def library(household_id: Household, user: CurrentUser, db: DbDep) -> ChatLibrary:
+    projects = await db.scalars(select(ChatProject).where(
+        ChatProject.user_id == user.id, ChatProject.household_id == household_id,
+    ).order_by(ChatProject.name, ChatProject.id))
+    memory = await db.get(ChatMemory, (user.id, household_id))
+    return ChatLibrary(projects=list(projects), memory=memory)
+
+
+@router.post("/library/{household_id}/projects", status_code=201, response_model=ProjectResponse)
+async def new_project(body: ProjectInput, household_id: Household, user: CurrentUser, db: DbDep):
+    project = ChatProject(user_id=user.id, household_id=household_id, name=redact_user_text(body.name)[:80])
+    db.add(project)
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+@router.patch("/library/{household_id}/projects/{project_id}", response_model=ProjectResponse)
+async def rename_project(project_id: uuid.UUID, body: ProjectInput, household_id: Household, user: CurrentUser, db: DbDep):
+    project = await _project(project_id, household_id, user.id, db)
+    project.name = redact_user_text(body.name)[:80]
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+@router.delete("/library/{household_id}/projects/{project_id}", status_code=204)
+async def remove_project(project_id: uuid.UUID, household_id: Household, user: CurrentUser, db: DbDep):
+    project = await _project(project_id, household_id, user.id, db)
+    # Dissolve the folder only. Preserve chat history, pins and message timestamps.
+    await db.execute(update(Conversation).where(
+        Conversation.project_id == project.id,
+        Conversation.user_id == user.id, Conversation.household_id == household_id,
+    ).values(project_id=None, updated_at=Conversation.updated_at))
+    await db.delete(project)
+    await db.commit()
+
+
+@router.put("/library/{household_id}/memory")
+async def save_memory(body: MemoryPreferences, household_id: Household, user: CurrentUser, db: DbDep) -> MemoryPreferences:
+    await db.merge(ChatMemory(user_id=user.id, household_id=household_id, **body.model_dump()))
+    await db.commit()
+    return body
+
+
+@router.delete("/library/{household_id}/memory", status_code=204)
+async def forget_memory(household_id: Household, user: CurrentUser, db: DbDep):
+    await db.execute(delete(ChatMemory).where(ChatMemory.user_id == user.id, ChatMemory.household_id == household_id))
+    await db.commit()
+
+
 class ConversationCreateRequest(BaseModel):
     household_id: uuid.UUID
     title: Title | None = None
+    project_id: uuid.UUID | None = None
 
 
 class RenameRequest(BaseModel):
-    title: Title
+    model_config = ConfigDict(extra="forbid")
+    title: Title | None = None
+    project_id: uuid.UUID | None = None
+    pinned: StrictBool | None = None
 
 
 class ConversationResponse(BaseModel):
@@ -116,6 +216,8 @@ class ConversationResponse(BaseModel):
     id: uuid.UUID
     household_id: uuid.UUID
     title: str
+    pinned: bool
+    project_id: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
 
@@ -160,8 +262,11 @@ async def conversations(household_id: uuid.UUID, user: CurrentUser, db: DbDep):
 async def create_conversation(body: ConversationCreateRequest, user: CurrentUser, db: DbDep):
     if not await user_in_household(db, user.id, body.household_id):
         raise HTTPException(404, "Household not found")
+    if body.project_id:
+        await _project(body.project_id, body.household_id, user.id, db)
     convo = Conversation(
         user_id=user.id, household_id=body.household_id,
+        project_id=body.project_id,
         title=redact_user_text(body.title or "Chat")[:120],
     )
     db.add(convo)
@@ -172,7 +277,16 @@ async def create_conversation(body: ConversationCreateRequest, user: CurrentUser
 
 @router.patch("/conversations/{conversation_id}", response_model=ConversationResponse)
 async def rename_conversation(body: RenameRequest, convo: OwnedConversation, db: DbDep):
-    convo.title = redact_user_text(body.title)[:120]
+    if "project_id" in body.model_fields_set:
+        if body.project_id:
+            await _project(body.project_id, convo.household_id, convo.user_id, db)
+        convo.project_id = body.project_id
+    elif body.title is None and body.pinned is None:
+        raise HTTPException(422, "Choose a change for this chat.")
+    if body.pinned is not None:
+        convo.pinned = body.pinned
+    if body.title is not None:
+        convo.title = redact_user_text(body.title)[:120]
     convo.updated_at = utcnow()
     await db.commit()
     await db.refresh(convo)

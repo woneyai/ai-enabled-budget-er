@@ -16,8 +16,9 @@ export interface TokenPair {
 export interface MfaChallengeResponse {
   mfa_required: true;
   challenge_token: string;
-  primary_method?: "email" | "totp" | "inline";
+  primary_method?: "email" | "totp" | "inline" | "pair";
   totp_available?: boolean;
+  can_link_google?: boolean;
   message?: string;
   /** Seconds until JWT + email OTP expire; refreshed on resend. */
   expires_in_seconds?: number;
@@ -97,6 +98,7 @@ export interface SyncMineResponse {
 export interface AccountResponse {
   id: string;
   connection_id: string;
+  latest_amount?: string | null;
   name: string;
   type: string;
   currency: string;
@@ -126,6 +128,7 @@ export interface HoldingResponse {
   market_value: string | null;
   currency: string;
   as_of: string | null;
+  price_history?: { date: string; price: string }[] | null;
 }
 
 export interface HoldingListResponse {
@@ -212,6 +215,7 @@ export interface BudgetAllocation {
 }
 
 export interface BudgetPlanRequest {
+  name?: string;
   household_id: string;
   currency: string;
   budget_id: string | null;
@@ -342,7 +346,25 @@ export interface MessageResponse {
   tool_name: string | null;
 }
 
+export interface ChatProject {
+  id: string;
+  name: string;
+}
+
+export interface ChatMemory {
+  currency: string;
+  days: 7 | 30 | 90 | 365;
+  chart: "pie" | "bar" | "line" | "list" | "sankey";
+}
+
+export interface ChatLibrary {
+  projects: ChatProject[];
+  memory: ChatMemory | null;
+}
+
 export interface ConversationResponse {
+  pinned?: boolean;
+  project_id?: string | null;
   created_at?: string;
   updated_at?: string;
   id: string;

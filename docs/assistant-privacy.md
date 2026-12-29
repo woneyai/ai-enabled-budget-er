@@ -8,6 +8,14 @@ The server checks conversation ownership and household membership. It interprets
 
 OpenAI writes a response. Woney checks the returned schema and required placeholders, then inserts calculated amounts and labels. Responses may still contain reasoning errors. Unsupported questions, missing records, failed validation, a provider outage or a depleted allowance produce a status and preserve the draft. No preset reply is inserted. Existing conversations retain their original messages. Category rules, chart prompts, filters and statement previews run without external AI calls.
 
+### Projects and memory
+
+Open the Assistant sidebar to search chat titles, pin a conversation or group related chats in a project. Each project belongs to one person in one household. Deleting the folder keeps the chats and pins. Deleting a chat removes its messages. A project groups conversations for you to browse. One conversation cannot read another conversation’s messages, even inside a project.
+
+Memory starts off. Choose Memory and save a currency, time range and report view to use them on web and mobile. These defaults apply to new spending questions and reports. Explicit filters and the current follow-up take priority. Balance and savings goal requests still show all relevant currencies unless you ask for one. Forget preferences removes the three saved choices and turns memory off. It leaves chat history and the separate AI permission unchanged.
+
+Woney stores the project names, pins and preferences on its own server. The model never receives those fields. A saved time range or currency can affect the patterns Woney calculates. The assistant does not learn new memory from chat text or files. A statement attachment is a temporary preview, available only for local analysis while the preview is open. It is never added to project history or sent to a model. Private beta deployments with statement uploads disabled offer sample statements only.
+
 ### Shared limit
 
 Each attempt reserves US$0.005 before the HTTP request. One row in PostgreSQL caps all users and workers together at 5,000 attempts, including failed calls. There are no automatic retries or scheduled resets. The request is limited to 4,096 ASCII bytes and 384 completion tokens. Check [the model and its pricing](https://developers.openai.com/api/docs/models/gpt-6-luna) before changing these limits.

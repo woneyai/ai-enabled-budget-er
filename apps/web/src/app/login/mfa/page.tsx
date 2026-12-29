@@ -12,7 +12,8 @@ import { WoneyLoader } from "@/components/WoneyLoader";
 import { afterSignIn } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
 import { kickoffBankSync } from "@/lib/bankSync";
-import { authErrorMessage } from "@/lib/errors";
+import { authErrorMessage, getApiStatus } from "@/lib/errors";
+import styles from "@/components/SignIn.module.css";
 import {
   clearMfaChallenge,
   isMfaChallengeExpiredError,
@@ -41,6 +42,7 @@ function MfaInner() {
   const [offerSetup, setOfferSetup] = useState(false);
   const [welcome, setWelcome] = useState(false);
   const [linked, setLinked] = useState(false);
+  const [linkGoogle, setLinkGoogle] = useState(false);
   const [useRecovery, setUseRecovery] = useState(false);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +111,7 @@ function MfaInner() {
     setChallenge(result);
     setExpiresAtMs(resolveMfaExpiresAtMs(result));
     setUseRecovery(false);
+    setLinkGoogle(false);
     setCode("");
     timedOutRef.current = false;
   }
@@ -126,7 +129,7 @@ function MfaInner() {
       setError(null);
       setBusy(true);
       try {
-        await api.verifyMfa(challenge.challenge_token, trimmed);
+        await api.verifyMfa(challenge.challenge_token, trimmed, challenge.can_link_google === true && linkGoogle);
         clearMfaChallenge();
         setCode("");
         setChallenge(null);
@@ -139,6 +142,10 @@ function MfaInner() {
         kickoffBankSync();
         router.replace(destination);
       } catch (err) {
+        if (linkGoogle && getApiStatus(err) === 409) {
+          redirectTimedOut("We couldn’t link Google. Please sign in again.");
+          return;
+        }
         const message = authErrorMessage(err, "Could not verify code.");
         if (isMfaChallengeExpiredError(message)) {
           redirectTimedOut(message);
@@ -150,7 +157,7 @@ function MfaInner() {
         setBusy(false);
       }
     },
-    [challenge, expiresAtMs, offerSetup, redirectTimedOut, router],
+    [challenge, expiresAtMs, offerSetup, redirectTimedOut, router, linkGoogle],
   );
 
   const onOtpComplete = useCallback(
@@ -160,7 +167,7 @@ function MfaInner() {
     [verify],
   );
 
-  async function submitRecovery(e: React.FormEvent) {
+  async function submitCode(e: React.FormEvent) {
     e.preventDefault();
     await verify(code);
   }
@@ -246,8 +253,21 @@ function MfaInner() {
               </p>
             )}
 
+            {challenge.can_link_google && (
+              <label className={styles.linkChoice}>
+                <input type="checkbox" checked={linkGoogle} disabled={busy}
+                  onChange={event => setLinkGoogle(event.target.checked)}
+                  aria-label="Link this Google account" aria-describedby="google-link-detail" />
+                <span>
+                  <strong>Link this Google account</strong>
+                  <span id="google-link-detail">{challenge.primary_method === "totp"
+                    ? "You can still use your password. Your authenticator remains required."
+                    : "Skip email codes next time you use Google. Your password will still work."}</span>
+                </span>
+              </label>
+            )}
             {useRecovery ? (
-              <form onSubmit={submitRecovery}>
+              <form onSubmit={submitCode}>
                 <div className="field">
                   <label htmlFor="recovery-code">Recovery code</label>
                   <input
@@ -266,11 +286,11 @@ function MfaInner() {
                 </div>
                 <AuthAlert message={error} />
                 <button className="btn btn-primary btn-block" disabled={busy || !code.trim()}>
-                  {busy ? "Verifying…" : "Verify"}
+                  {busy ? "Verifying…" : linkGoogle ? "Verify and link Google" : "Verify"}
                 </button>
               </form>
             ) : (
-              <div>
+              <form onSubmit={submitCode}>
                 <div className="field">
                   <label htmlFor="otp-0">
                     {showingEmail ? "Email code" : "Authenticator code"}
@@ -280,7 +300,7 @@ function MfaInner() {
                     length={OTP_LENGTH}
                     value={code}
                     onChange={setCode}
-                    onComplete={onOtpComplete}
+                    onComplete={challenge.can_link_google ? undefined : onOtpComplete}
                     disabled={busy}
                     autoFocus
                     errorKey={error}
@@ -288,12 +308,16 @@ function MfaInner() {
                   />
                 </div>
                 <AuthAlert message={error} />
-                {busy && (
+                {challenge.can_link_google ? (
+                  <button className="btn btn-primary btn-block" disabled={busy || code.length !== OTP_LENGTH}>
+                    {busy ? "Verifying…" : linkGoogle ? "Verify and link Google" : "Verify"}
+                  </button>
+                ) : busy && (
                   <p className="muted" style={{ marginTop: 12 }}>
                     Verifying…
                   </p>
                 )}
-              </div>
+              </form>
             )}
 
             {remainingSeconds != null && remainingSeconds > 0 && (

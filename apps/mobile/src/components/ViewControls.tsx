@@ -40,9 +40,9 @@ const examples: Record<Scope, string> = {
   history: "Show chats about groceries",
 };
 
-export function ViewControls({ scope, value, reset, onChange, labels = [], currencies, disabled, localOnly = false }: {
+export function ViewControls({ scope, value, reset, onChange, labels = [], currencies, disabled, onAsk, localOnly = false }: {
   scope: Scope; value: ViewSpec; reset: ViewSpec; onChange: (next: ViewSpec) => void;
-  labels?: string[]; currencies?: string[]; disabled?: boolean; localOnly?: boolean;
+  labels?: string[]; currencies?: string[]; disabled?: boolean; onAsk?: () => void; localOnly?: boolean;
 }) {
   const [panel, setPanel] = useState<"prompt" | "filters" | null>(null);
   const [draft, setDraft] = useState(value);
@@ -63,6 +63,7 @@ export function ViewControls({ scope, value, reset, onChange, labels = [], curre
     action.setError("");
   }
   function toggle(next: typeof panel) {
+    if (next === "prompt" && panel !== next) onAsk?.();
     Keyboard.dismiss();
     setDraft(value);
     action.setError("");
@@ -70,7 +71,7 @@ export function ViewControls({ scope, value, reset, onChange, labels = [], curre
   }
   function apply(next: ViewSpec) {
     if (!report) {
-      const charts = positions ? ["list", "bar"] : statuses.length ? ["list", "bar", "pie"] : [];
+      const charts = positions ? ["list", "bar", "pie"] : statuses.length ? ["list", "bar", "pie"] : [];
       if (charts.length && next.chart !== value.chart && !charts.includes(next.chart)) {
         action.setError("That chart is available in Insights. Choose a view supported here.");
         return;
@@ -146,7 +147,7 @@ export function ViewControls({ scope, value, reset, onChange, labels = [], curre
         <Field label="How should this view change?" value={prompt} placeholder={examples[scope]}
           placeholderTextColor={colors.muted} onChangeText={(text) => { setPrompt(text); action.setError(""); }}
           maxLength={350} multiline editable={!locked} />
-        <Text style={ui.caption}>{examples[scope]}</Text>
+        {!prompt && <Link label="Use suggestion" disabled={locked} onPress={() => setPrompt(examples[scope])} />}
         <Text style={ui.caption}>{!suggest ? "Interpreted on this device." :
           mode.provider === "presets" ? "Woney can use saved GPT suggestions." :
           "Only preset labels can go to " + aiProviderName(mode) + "."} View changes never edit records.</Text>
@@ -164,7 +165,6 @@ export function ViewControls({ scope, value, reset, onChange, labels = [], curre
         {!!statuses.length && <Segments values={statuses} value={draft.status} labels={{ "": "All" }}
           onChange={(status) => edit({ status })} />}
         {positions && <>
-          <Segments values={["list", "bar"] as const} value={draft.chart} onChange={(chart) => edit({ chart })} />
           <Segments values={["newest", "largest"] as const} value={draft.sort}
             labels={{ newest: "Name A–Z", largest: "Largest first" }} onChange={(sort) => edit({ sort })} />
         </>}

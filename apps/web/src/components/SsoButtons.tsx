@@ -1,7 +1,7 @@
 "use client";
 
 import { motion, useReducedMotion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { OAuthProvider } from "@woney/api-client";
 import { ENTER_EASE } from "@/components/MotionEnter";
 import { SignInWait } from "@/components/SignInOptions";
@@ -92,27 +92,51 @@ type Props = {
   intent?: OAuthIntent;
   loading?: boolean;
   mobile?: boolean;
+  autoStart?: string;
   disabled?: boolean;
 };
 
-export function SsoButtons({ providers, intent = "login", loading = false, mobile = false, disabled = false }: Props) {
+function available(p: OAuthProvider) {
+  return p.enabled && (p.auth_url || (p.id === "google" && p.client_id));
+}
+
+export function SsoButtons({ providers, intent = "login", loading = false, mobile = false, autoStart, disabled = false }: Props) {
   const reduce = useReducedMotion();
   const [issue, setIssue] = useState("");
-  const [opening, setOpening] = useState<string | null>(null);
-  const enabled = providers.filter(p => p.enabled && (p.auth_url || (p.id === "google" && p.client_id)));
+  const [opening, setOpening] = useState<string | null>(autoStart ?? null);
+  const leaving = useRef(false);
+  const enabled = providers.filter(available);
 
   useEffect(() => {
-    const reset = () => setOpening(null);
+    const reset = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        leaving.current = false;
+        setOpening(null);
+      }
+    };
     window.addEventListener("pageshow", reset);
     return () => window.removeEventListener("pageshow", reset);
   }, []);
 
-  function start(p: OAuthProvider) {
-    if (opening || disabled) return;
+  // A click can arrive while the API is waking. Use the current provider
+  // response once and never persist or reuse an old redirect state.
+  useEffect(() => {
+    if (!opening || leaving.current) return;
+    if (disabled) {
+      setOpening(null);
+      return;
+    }
+    if (loading) return;
+    const p = providers.find(option => option.id === opening && available(option));
+    function fail(message: string) {
+      setOpening(null);
+      setIssue(message);
+    }
+    if (!p) return fail("This sign-in option is unavailable. Try email instead.");
     if (p.id === "google" && p.client_id && !p.auth_url) {
-      setOpening(p.id);
+      leaving.current = true;
       // The Google script runs only on its own document, outside password and code forms.
-      window.location.assign("/login/google?intent=" + intent + (mobile ? "&mobile=1" : ""));
+      window.location.assign("/login/google?intent=" + intent + "&prompt=1" + (mobile ? "&mobile=1" : ""));
       return;
     }
     if (!p.auth_url) return;
@@ -124,43 +148,44 @@ export function SsoButtons({ providers, intent = "login", loading = false, mobil
     let url: URL;
     try {
       url = new URL(p.auth_url);
-      if (url.origin !== origins[p.id]) throw new Error();
+      if (url.origin !== origins[p.id] || url.username || url.password) throw new Error();
     } catch {
-      setIssue("This sign-in option is unavailable. Try email instead.");
+      fail("This sign-in option is unavailable. Try email instead.");
       return;
     }
     const state = url.searchParams.get("state");
     const redirect = url.searchParams.get("redirect_uri");
-    if (!state || redirect !== window.location.origin + "/login/oauth/callback") {
-      setIssue("This sign-in option is unavailable here. Try email instead.");
+    if (!state?.startsWith(p.id + ":") || redirect !== window.location.origin + "/login/oauth/callback") {
+      fail("This sign-in option is unavailable here. Try email instead.");
       return;
     }
     try {
       const pending: PendingSignIn = { state, redirect, provider: p.id, intent, mobile };
       sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
     } catch {
-      setIssue("Allow site storage in this browser to sign in.");
+      fail("Allow site storage in this browser to sign in.");
       return;
     }
-    setOpening(p.id);
+    leaving.current = true;
     window.location.assign(url.href);
-  }
+  }, [opening, providers, disabled, loading, intent, mobile]);
 
-  if (loading && !enabled.length) {
+  if (loading && mobile) {
     return (
       <div className="sso-row">
         <span className="sso-btn sso-btn-skeleton">
-          <SignInWait label="Checking sign-in options…" />
+          <SignInWait label="Opening sign-in…" />
         </span>
       </div>
     );
   }
-  if (!enabled.length) return null;
+  if (!enabled.length && !loading) return issue ? <p role="alert">{issue}</p> : null;
+  const buttons = loading ? [{ id: "google", name: "Google" }] : enabled;
 
   return (
     <>
       <div className="sso-row">
-        {enabled.map((p) => (
+        {buttons.map((p) => (
           <motion.button
             key={p.id}
             type="button"
@@ -168,12 +193,17 @@ export function SsoButtons({ providers, intent = "login", loading = false, mobil
             disabled={disabled || opening !== null}
             whileTap={reduce ? undefined : { scale: 0.985 }}
             transition={{ duration: 0.16, ease: ENTER_EASE }}
-            onClick={() => start(p)}
+            onClick={() => { setIssue(""); setOpening(p.id); }}
           >
             <span className="sso-icon">{logoFor(p.id)}</span>
-            <span>{opening === p.id ? "Opening " + p.name + "…" : "Continue with " + p.name}</span>
+            {opening === p.id
+              ? <SignInWait label={"Opening " + p.name + "…"} />
+              : <span>Continue with {p.name}</span>}
           </motion.button>
         ))}
+        {opening && loading && (
+          <button className="btn btn-ghost" type="button" onClick={() => setOpening(null)}>Cancel</button>
+        )}
       </div>
       {issue && <p role="alert">{issue}</p>}
       {!mobile && <div className="sso-divider">or use email</div>}

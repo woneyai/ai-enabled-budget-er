@@ -1,7 +1,9 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import { balanceGroups, defaultView, matchesLabel, type AccountResponse, type HouseholdResponse } from "@woney/api-client";
-import { ViewControls } from "../components/ViewControls";
+import Svg, { Path } from "react-native-svg";
+import { Amounts } from "./InsightsScreen";
+import { balanceGroups, accountPreview, bankingMovement, portfolioSeries, direction, defaultView, matchesLabel, type AccountResponse, type HouseholdResponse } from "@woney/api-client";
+import { ViewControls, Segments } from "../components/ViewControls";
 import { api } from "../api";
 import { Action, GoalLine, Icon, Link, Masked, Page, TransactionLine, ui } from "../components/Ledger";
 import { bankSyncLabel, isInvestment, outdated } from "../mobile";
@@ -20,7 +22,7 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
   const { width, fontScale } = useWindowDimensions();
   const resource = useData(useCallback(async () => {
     const [accounts, list, goals, investments] = await Promise.all([
-      api.listAccounts(household.id),
+      api.listAccounts(household.id, false, true),
       api.listTransactions(household.id, 5).catch(() => null),
       api.listGoals(household.id).catch(() => null),
       api.listHoldings(household.id).catch(() => null),
@@ -42,16 +44,26 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
   const everyday = accounts.filter((a) => !isInvestment(a));
   const investments = accounts.filter(isInvestment);
   const splits = [
-    { key: "everyday", label: "Spend & save", accounts: everyday },
-    { key: "invest", label: "Invest", accounts: investments },
+    { key: "everyday", label: "Banking", accounts: everyday },
+    { key: "invest", label: "Investments", accounts: investments },
   ] as const;
   const selected = splits.find((s) => s.key === filter && s.accounts.length > 0);
+  const [full, showAll] = useState(false);
+  if (full) return (
+    <Page key="accounts" resource={resource} title="Accounts">
+      <Link label="‹ Home" onPress={() => showAll(false)} />
+      <Positions scope="accounts" hidden={hidden} items={accounts}
+        terms={a => [a.display_name, a.nickname, a.name, a.type, a.institution_name, a.currency]}
+        amount={a => a.balance} render={account => <AccountTile account={account} hidden={hidden} />} />
+    </Page>
+  );
+  const preview = selected?.accounts ?? accounts;
   const compact = width / fontScale < 340;
   const long = totals.some((g) => (g.amount?.length ?? 0) > 10);
   const stack = width / fontScale < 300 || long;
 
   return (
-    <Page resource={resource}>
+    <Page key="home" resource={resource}>
       <View style={styles.overview}>
         <View style={[ui.row, { columnGap: 3, justifyContent: "center" }]}>
           <Text accessibilityRole="header" style={[ui.title, { flexShrink: 1 }]}>{household.name}</Text>
@@ -87,11 +99,24 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
                   onPress={() => setFilter(active ? null : group.key)}
                   style={({ pressed }) => [styles.bucket, !stack && ui.grow, (active || pressed) && { backgroundColor: colors.card }]}>
                   <Text style={ui.detail}>{group.label}</Text>
-                  {values.length ? values.map(({ amount, currency }) =>
-                    <Text key={currency} accessibilityLabel={hidden ? "Amount hidden" : undefined} style={[ui.amount, styles.subtotal]}>
-                      {hidden ? "••••" : availableAmount(amount, currency)}
-                    </Text>
-                  ) : <Text style={ui.caption}>{group.accounts.length ? "Unavailable" : "No accounts"}</Text>}
+                  {values.length ? values.map(({ amount, currency }) => {
+                    const bank = group.key === "everyday";
+                    const latest = bank ? bankingMovement(everyday, transactions || [], currency) : null;
+                    const series = bank || hidden ? null : portfolioSeries(investments, holdings || [], currency);
+                    const move = series?.change ?? latest ?? 0;
+                    const color = move < 0 ? colors.danger : move > 0 ? colors.positive : colors.muted;
+                    return <View key={currency}>
+                      <Text accessibilityLabel={hidden ? "Amount hidden" : undefined} style={[ui.amount, styles.subtotal]}>
+                        {hidden ? "••••" : availableAmount(amount, currency)}
+                      </Text>
+                      {!hidden && <Text style={[ui.caption, {color}]}>{bank ?
+                        latest != null ? direction(latest) + " Last transaction · " + money(latest, currency) : "No recent transaction"
+                        : series ? series.label + " · " + series.date : "Waiting for price history"}</Text>}
+                      {series && <Svg width={96} height={34} viewBox="0 0 100 36" accessible={false}>
+                        <Path d={series.line} fill="none" stroke={color} strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" />
+                      </Svg>}
+                    </View>;
+                  }) : <Text style={ui.caption}>{group.accounts.length ? "Unavailable" : "No accounts"}</Text>}
                 </Pressable>
               );
             })}
@@ -105,7 +130,7 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
 
       {!!accounts.length && (
         <View style={[ui.row, { columnGap: 10 }]}>
-          <View style={ui.grow}><Action label="Add account" onPress={onOpenConnect} /></View>
+          <View style={ui.grow}><Action label="Add an activity" onPress={onOpenConnect} /></View>
           <View style={ui.grow}><Action label="Cash flow" secondary onPress={onOpenCashFlow}
             hint="Opens a chart with visible income and spending amounts" /></View>
         </View>
@@ -114,12 +139,14 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
       <View style={{ gap: 10 }}>
         <View style={ui.between}>
           <Text accessibilityRole="header" style={ui.heading}>{selected?.label ?? "Accounts"}</Text>
-          {selected && <Link label="Show all" onPress={() => setFilter(null)} />}
+          {selected && <Link label="Clear filter" onPress={() => setFilter(null)} />}
+          {accounts.length > 5 && <Link label="Show all" onPress={() => showAll(true)} />}
         </View>
         {accounts.length ? (
-          <Positions scope="accounts" hidden={hidden} items={selected?.accounts ?? accounts}
-            terms={(a) => [a.display_name, a.nickname, a.name, a.type, a.institution_name, a.currency]}
-            amount={(a) => a.balance} render={(account) => <AccountTile account={account} hidden={hidden} />} />
+          <View style={{ gap: 8 }}>
+            {preview.length > 5 && totals.length > 1 && !hidden && <Text style={ui.caption}>Largest balances in each currency</Text>}
+            {accountPreview(preview).map(a => <AccountTile key={a.id} account={a} hidden={hidden} />)}
+          </View>
         ) : (
           <View style={{ gap: 15, marginTop: 8 }}>
             <Text style={ui.detail}>Link a bank or brokerage, or preview a PDF or CSV statement.</Text>
@@ -142,7 +169,7 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
 
       <View>
         <View style={ui.between}>
-          <Text accessibilityRole="header" style={ui.heading}>Goals</Text>
+          <Text accessibilityRole="header" style={ui.heading}>Savings goals</Text>
           <Link label={goals?.length === 0 ? "Set a goal" : "View goals"} onPress={onOpenGoals} />
         </View>
         {goals?.length ? <View style={ui.paper}>{goals.map((goal) => (
@@ -150,7 +177,7 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
         ))}</View> : <Text style={ui.detail}>{goals ? "Save toward a target and track your progress." : "Goals couldn’t load."}</Text>}
       </View>
 
-      {accounts.some((a) => a.provider === "snaptrade") && (
+      {investments.length > 0 && (
         <View style={{ gap: 8 }}>
           <Text accessibilityRole="header" style={ui.heading}>Holdings</Text>
           {holdings?.length ? (
@@ -187,26 +214,31 @@ function Positions<T extends { id: string; currency: string }>({ scope, hidden, 
   matches.sort((a, b) => byAmount ?
     a.item.currency.localeCompare(b.item.currency) || (b.value ?? -Infinity) - (a.value ?? -Infinity)
     : a.labels[0].localeCompare(b.labels[0]));
-  const max = new Map<string, number>();
-  for (const { item, value } of matches) {
-    max.set(item.currency, Math.max(Math.abs(value ?? 0), max.get(item.currency) ?? 0));
-  }
+  const [combined, combine] = useState(false);
+  const [extra, setExtra] = useState<"bar" | "pie">("bar");
+  const isList = hidden || view.chart === "list";
+  const chart = hidden ? null : isList ? (combined ? extra : null) : view.chart;
+  const codes = [...new Set(matches.map(r => r.item.currency))].filter(c => c !== "XXX");
   return (
     <>
-      <ViewControls scope={scope} value={view} reset={initial} onChange={setView}
-        labels={rows.flatMap((r) => r.labels)} currencies={["", ...new Set(items.map((a) => a.currency))]} />
+      {!hidden && <>
+        <Segments values={["list","bar","pie"] as const} value={view.chart}
+          onChange={kind => { combine(false); setView({...view, chart: kind}); }} />
+        <ViewControls scope={scope} value={view} reset={initial} onChange={v => { combine(false); setView(v); }}
+          labels={rows.flatMap((r) => r.labels)} currencies={["", ...new Set(items.map((a) => a.currency))]} />
+      </>}
       {!matches.length && <Text style={ui.detail}>No matching {scope}. Reset the filters to see all.</Text>}
-      {view.chart === "bar" && !hidden && <Text style={ui.caption}>Bars show size relative to the largest amount in each currency.</Text>}
-      {matches.map(({ item, value }) => (
-        <View key={item.id}>
-          {render(item)}
-          {view.chart === "bar" && value != null && Number.isFinite(value) &&
-            <View style={[ui.track, { marginHorizontal: 15 }]}>
-              <View style={{ height: 6, width: `${Math.abs(value) / (max.get(item.currency) || 1) * 100}%`,
-                backgroundColor: value < 0 ? colors.danger : colors.positive }} />
-            </View>}
-        </View>
-      ))}
+      {isList && matches.map(({ item }) => <View key={item.id}>{render(item)}</View>)}
+      {!hidden && !!matches.length && isList && <>
+        <Link label={combined ? "Hide chart" : "Visualize with chart"} onPress={() => combine(!combined)} />
+        {combined && <Segments values={["bar","pie"] as const} value={extra} onChange={setExtra} />}
+      </>}
+      {chart && codes.map(currency => {
+        const values = matches.filter(r => r.item.currency === currency && r.value != null && r.value > 0)
+          .map(r => ({name:r.labels[0], currency, amount:String(r.value)}));
+        return values.length ? <Amounts key={currency} title={"Positive values · " + currency} values={values} currency={currency} pie={chart === "pie"} />
+          : <Text key={currency} style={ui.detail}>No positive {currency} balances to chart.</Text>;
+      })}
     </>
   );
 }

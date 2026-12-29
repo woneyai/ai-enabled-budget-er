@@ -7,22 +7,33 @@ const identityScript = "https://accounts.google.com/gsi/client";
 // or collecting any user details. The identity SDK fixture validates its setup.
 async function fixture(page: Page, baseURL: string) {
   const state = { apple: false, open: true, totp: false, google: 0, handoff: 0, activation: 0, sdk: 0, external: 0,
-    silentButton: false, skipPrompt: false };
+    silentButton: false, skipPrompt: false, redirect: false, linked: false, offerLink: false };
   const client = "test.apps.googleusercontent.com";
   const serverNonce = randomUUID();
   const appleState = "apple:" + randomUUID();
   const appleCallback = baseURL + "/login/oauth/callback";
+  const googleState = "google:" + randomUUID();
+  const googleLink = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  googleLink.searchParams.set("state", googleState);
+  googleLink.searchParams.set("redirect_uri", appleCallback);
   const appleLink = new URL("https://appleid.apple.com/auth/authorize");
   appleLink.searchParams.set("state", appleState);
   appleLink.searchParams.set("redirect_uri", appleCallback);
   const challenge = () => ({
     mfa_required: true, challenge_token: randomUUID(), expires_in_seconds: 300,
+    can_link_google: state.offerLink,
     primary_method: state.totp ? "totp" : "email", totp_available: state.totp,
   });
   await page.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin === baseURL) return route.continue();
+    if (state.redirect && url.href === googleLink.href) {
+      const returned = new URL(appleCallback);
+      returned.searchParams.set("state", googleState);
+      returned.searchParams.set("code", randomUUID());
+      return route.fulfill({ contentType: "text/html", body: `<a href="${returned.href}">Choose synthetic Google account</a>` });
+    }
     if (state.apple && url.href === appleLink.href) {
       return route.fulfill({ contentType: "text/html", body: `
         <form method="post" action="${appleCallback}">
@@ -65,7 +76,7 @@ async function fixture(page: Page, baseURL: string) {
     switch (url.pathname) {
       case "/v1/auth/oauth/providers":
         return json({ email_signup_available: state.open, providers: [
-          { id: "google", name: "Google", enabled: true, client_id: client, auth_url: null },
+          { id: "google", name: "Google", enabled: true, client_id: state.redirect ? null : client, auth_url: state.redirect ? googleLink.href : null },
           { id: "apple", name: "Apple", enabled: state.apple, auth_url: state.apple ? appleLink.href : null },
         ] });
       case "/v1/auth/register": return json({ id: "demo" }, 201);
@@ -76,10 +87,19 @@ async function fixture(page: Page, baseURL: string) {
         if (data.state !== appleState || !data.code || data.redirect_uri !== appleCallback) return json({}, 400);
         return json(challenge());
       }
-      case "/v1/auth/oauth/google/nonce": return json({ nonce: serverNonce });
+      case "/v1/auth/oauth/google/nonce": return json({ nonce: serverNonce, client_id: client, email_signup_available: state.open });
+      case "/v1/auth/oauth/google/callback": {
+        const data = request.postDataJSON();
+        if (!state.redirect || data.state !== googleState || !data.code || data.redirect_uri !== appleCallback) return json({}, 400);
+        state.google++;
+        return json(challenge());
+      }
       case "/v1/auth/oauth/google/id-token": {
         if (!request.postDataJSON().credential || request.method() !== "POST") return json({}, 400);
         state.google++;
+        if (state.linked && !state.totp && !request.postDataJSON().mobile) {
+          return json({ access_token: randomUUID(), token_type: "bearer", refresh_token: "" });
+        }
         return json(challenge());
       }
       case "/v1/auth/oauth/handoff":
@@ -107,6 +127,7 @@ test("closed signup leaves existing sign-in available and hides unconfigured pro
   await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Continue with Apple" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Create account" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Create account" })).toBeDisabled();
   await expect(page.locator("#email")).toBeEditable();
   expect(state.sdk).toBe(0);
 });
@@ -171,6 +192,36 @@ test("an unavailable registration check can be retried without allowing a signup
   await expect(page.getByRole("button", { name: "Create account" })).toHaveCount(0);
 });
 
+test("the password checklist updates in place and a rejected reuse can be corrected", async ({ page, baseURL }) => {
+  await fixture(page, baseURL!);
+  let attempts = 0;
+  await page.route("**/v1/auth/password-reset/confirm", route => ++attempts === 1
+    ? route.fulfill({ status: 409, json: {} }) : route.fulfill({ status: 204 }));
+  await page.goto("/reset-password#token=" + randomUUID());
+  const first = page.getByLabel("New password", { exact: true });
+  const second = page.getByLabel("Confirm password", { exact: true });
+  const save = page.getByRole("button", { name: "Update password" });
+  const checks = page.getByRole("list", { name: "Password requirements" });
+  const met = checks.locator('[data-met="true"]');
+  await expect(checks).toBeVisible();
+  await expect(page).toHaveURL("/reset-password");
+  await expect(met).toHaveCount(0);
+  await first.fill("Short1");
+  await expect(met).toHaveCount(1);
+  await expect(save).toBeDisabled();
+  for (let n = 0; n < 2; n++) {
+    const value = randomUUID() + "Z9!";
+    await first.fill(value);
+    await expect(met).toHaveCount(2);
+    await second.fill(value);
+    await expect(met).toHaveCount(3);
+    await save.click();
+    if (!n) await expect(page.getByRole("main").getByRole("alert")).toContainText("haven’t used");
+  }
+  await expect(page.getByRole("heading", { name: "Password updated" })).toBeVisible();
+  expect(attempts).toBe(2);
+});
+
 test("registration verifies email, then enrolls an authenticator locally and protects recovery codes", async ({ page, baseURL }) => {
   const state = await fixture(page, baseURL!);
   await page.setViewportSize({ width: 350, height: 785 });
@@ -198,11 +249,62 @@ test("registration verifies email, then enrolls an authenticator locally and pro
   expect(state.sdk + state.external).toBe(0);
 });
 
-async function confirmGoogle(page: Page) {
-  await expect(page.getByText("Google account selected")).toBeVisible();
-  const confirm = page.getByRole("button", { name: "Continue", exact: true });
-  await expect(confirm).toBeFocused();
-  await confirm.press("Enter");
+test("Google is immediately actionable during cold start and redirects without a Woney chooser", async ({ page, baseURL }) => {
+  const state = await fixture(page, baseURL!);
+  state.redirect = true;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/v1/auth/oauth/providers", async route => {
+    await pending;
+    await route.fallback();
+  });
+  await page.goto("/login");
+  await page.getByRole("button", { name: "Continue with Google" }).click();
+  await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+  release();
+  await page.getByRole("link", { name: "Choose synthetic Google account" }).click();
+  await expect(page).toHaveURL("/login/mfa");
+  expect(state.sdk + state.external).toBe(0);
+  expect(state.google).toBe(1);
+});
+
+test("linked Google account goes straight to Home with no email or second confirmation", async ({ page, baseURL }) => {
+  const state = await fixture(page, baseURL!);
+  state.linked = true;
+  // Stop at the navigation so this test needs no personal dashboard data.
+  await page.route(baseURL + "/dashboard", route => route.fulfill({ contentType: "text/html", body: "<h1>Home</h1>" }));
+  await page.goto("/login");
+  await page.getByRole("button", { name: "Continue with Google" }).click();
+  await expect(page).toHaveURL("/dashboard");
+  await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
+  expect(state.google).toBe(1);
+  expect(state.handoff + state.external).toBe(0);
+});
+
+for (const optIn of [false, true]) {
+  test("linking Google is optional and submitted with fresh verification, opt-in " + optIn, async ({ page, baseURL }) => {
+    const state = await fixture(page, baseURL!);
+    state.offerLink = true;
+    await page.setViewportSize({ width: 350, height: 790 });
+    const choices: boolean[] = [];
+    await page.route("**/v1/auth/mfa/verify", route => {
+      choices.push(route.request().postDataJSON().link_google === true);
+      return route.fulfill({ status: 401, json: { detail: "Invalid code" } });
+    });
+    await page.goto("/login");
+    await page.getByRole("button", { name: "Continue with Google" }).click();
+    const choice = page.getByRole("checkbox", { name: "Link this Google account" });
+    await expect(choice).not.toBeChecked();
+    if (optIn) await choice.check();
+    for (let i = 0; i < 6; i++) await page.locator(".otp-digit").nth(i).fill(String(i));
+    expect(choices).toEqual([]);
+    await page.getByRole("button", { name: optIn ? "Verify and link Google" : "Verify", exact: true }).click();
+    await expect(page.getByRole("main").getByRole("alert")).toBeVisible();
+    expect(choices).toEqual([optIn]);
+    await page.getByRole("button", { name: "Resend email code" }).click();
+    await expect(choice).not.toBeChecked();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  });
 }
 
 test("Google popup runs on a separate document and a TOTP account stays on authenticator or recovery", async ({ page, baseURL }) => {
@@ -214,10 +316,6 @@ test("Google popup runs on a separate document and a TOTP account stays on authe
   const policy = (await document).headers();
   expect(policy["cross-origin-opener-policy"]).toBe("same-origin-allow-popups");
   expect(policy["content-security-policy"]).toContain(identityScript);
-  await page.getByRole("button", { name: "Synthetic provider" }).click();
-  await expect(page.getByText("Google account selected")).toBeVisible();
-  expect(state.google).toBe(0);
-  await confirmGoogle(page);
   await expect(page).toHaveURL("/login/mfa");
   await expect(page.locator("script[src*='accounts.google.com']")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /email/i })).toHaveCount(0);
@@ -232,7 +330,6 @@ test("mobile Google pairing is issued once without any secrets in navigation", a
   await page.setViewportSize({ width: 320, height: 735 });
   await page.goto("/login/google?mobile=1&intent=login");
   await page.getByRole("button", { name: "Synthetic provider" }).click();
-  await confirmGoogle(page);
   await expect(page).toHaveURL("/login/pair");
   await expect(page.getByLabel("Pairing code", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
@@ -255,7 +352,6 @@ test("a silent Google window gives feedback and Continue can finish once without
   const proceed = page.getByRole("button", { name: "Continue", exact: true });
   await proceed.focus();
   await page.keyboard.press("Enter");
-  await confirmGoogle(page);
   await expect(page).toHaveURL("/login/mfa");
   expect(state.google).toBe(1);
   expect(state.sdk).toBe(1);
@@ -265,25 +361,21 @@ test("a silent Google window gives feedback and Continue can finish once without
 test("a dismissed Google prompt keeps the account button usable and preserves mobile intent", async ({ page, baseURL }) => {
   const state = await fixture(page, baseURL!);
   state.skipPrompt = true;
-  await page.goto("/login/google?mobile=1&intent=login");
+  await page.goto("/login/google?mobile=1&intent=login&prompt=1");
   const account = page.getByRole("button", { name: "Synthetic provider" });
-  const proceed = page.getByRole("button", { name: "Continue", exact: true });
   const back = page.getByRole("link", { name: "Back to sign in" });
   await expect(back).toHaveAttribute("href", "/login?mobile=google&intent=login");
   for (const width of [1493, 320, 390]) {
     await page.setViewportSize({ width, height: 810 });
     await expect.poll(async () => {
-      const [a, b, c] = await Promise.all([account.boundingBox(), proceed.boundingBox(), back.boundingBox()]);
-      return !!a && !!b && !!c && Math.abs(a.x - b.x) <= 1 && Math.abs(a.width - b.width) <= 1 &&
-        Math.abs(c.x + c.width / 2 - (b.x + b.width / 2)) <= 1 && b.height >= 44 && c.height >= 44 &&
-        b.x >= 0 && b.x + b.width <= width;
+      const [a, c] = await Promise.all([account.boundingBox(), back.boundingBox()]);
+      return !!a && !!c && Math.abs(c.x + c.width / 2 - (a.x + a.width / 2)) <= 1 &&
+        c.height >= 44 && a.x >= 0 && a.x + a.width <= width;
     }).toBe(true);
   }
-  await proceed.click();
-  await expect(page.getByRole("status")).toContainText("No Google prompt");
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
   expect(state.google).toBe(0);
   await account.click();
-  await confirmGoogle(page);
   await expect(page).toHaveURL("/login/pair");
   await expect(page.getByLabel("Pairing code", { exact: true })).toBeVisible();
   expect(state.handoff).toBe(1);
@@ -293,12 +385,10 @@ test("Google credential failure offers an explicit fresh attempt and closed sign
   const state = await fixture(page, baseURL!);
   await page.route("**/oauth/google/id-token", route => route.fulfill({ status: 401, json: {} }), { times: 1 });
   await page.goto("/login/google");
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await confirmGoogle(page);
+  await page.getByRole("button", { name: "Synthetic provider" }).click();
   await expect(page.locator("main").getByRole("alert")).toBeVisible();
   await page.getByRole("button", { name: "Try again" }).click();
   await page.getByRole("button", { name: "Synthetic provider" }).click();
-  await confirmGoogle(page);
   await expect(page).toHaveURL("/login/mfa");
   expect(state.sdk).toBe(2);
   state.open = false;
@@ -308,12 +398,11 @@ test("Google credential failure offers an explicit fresh attempt and closed sign
   expect(state.sdk).toBe(2);
 });
 
-test("leaving a selected Google account idle expires the choice without sending a code", async ({ page, baseURL }) => {
+test("leaving the Google chooser idle expires the nonce without sending a code", async ({ page, baseURL }) => {
   const state = await fixture(page, baseURL!);
   await page.clock.install();
   await page.goto("/login/google");
-  await page.getByRole("button", { name: "Synthetic provider" }).click();
-  await expect(page.getByText("Google account selected")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Synthetic provider" })).toBeVisible();
   await page.clock.fastForward(601_000);
   await expect(page.locator("main").getByRole("alert")).toContainText("expired");
   await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);

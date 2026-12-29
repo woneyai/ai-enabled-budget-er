@@ -11,8 +11,7 @@ import {
 } from "@woney/api-client";
 import { ReportBody, ViewControls } from "@/components/Explore";
 import { useRouter } from "next/navigation";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountResponse, CategoryResponse, TransactionResponse } from "@woney/api-client";
 import { AnimatedToast } from "@/components/AnimatedToast";
 import { FadeIn } from "@/components/MotionEnter";
@@ -20,7 +19,7 @@ import { TransactionsSkeleton } from "@/components/Skeleton";
 import { AppShell, CategoryIcon } from "@/components/ui";
 import { api } from "@/lib/api";
 import { isUnauthorized, userFacingError } from "@/lib/errors";
-import { formatMoney } from "@/lib/ui";
+import { formatMoney, isInvestment } from "@/lib/ui";
 
 function CorrectionForm({
   householdId,
@@ -153,12 +152,12 @@ function CorrectionForm({
   );
 }
 
-const ROW_EASE = [0.22, 1, 0.36, 1] as const;
+
 
 const initial = (): ViewSpec => ({ ...defaultView("", 0), chart: "list" });
 export default function TransactionsPage() {
   const router = useRouter();
-  const reduceMotion = useReducedMotion();
+
   const [householdId, setHouseholdId] = useState<string | null>(null);
   const [transactions, setTransactions] = useState<TransactionResponse[]>([]);
   const [categories, setCategories] = useState<CategoryResponse[]>([]);
@@ -166,7 +165,25 @@ export default function TransactionsPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [view, change] = useState(initial);
-  const [limit, more] = useState(80);
+  const [expanded, expand] = useState(false);
+  const [limit, more] = useState(60);
+  const [total, count] = useState(0);
+  const [applying, setApplying] = useState(false);
+  const [complete, markComplete] = useState(false);
+  useEffect(() => {
+    const sync = () => expand(new URLSearchParams(location.search).get("all") === "1");
+    sync();
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+  function navigate(all: boolean) {
+    window.history.pushState({}, "", all ? "/transactions?all=1" : "/transactions");
+    expand(all);
+    more(60);
+    setEditing(null);
+    window.scrollTo(0, 0);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>("main h1")?.focus({ preventScroll: true }));
+  }
   const [accountId, setAccountId] = useState("");
   const [categoryId, setCategoryId] = useState("");
 
@@ -176,75 +193,66 @@ export default function TransactionsPage() {
 
   const request = useRef(0);
   const [loadError, setLoadError] = useState("");
-  const load = useCallback(
-    async (hid: string) => {
-      const id = ++request.current;
-      setListLoading(true);
-      setLoadError("");
-      try {
-        const result = await api.listAllTransactions(hid);
-        if (id === request.current) setTransactions(result);
-      } catch (err) {
-        if (id !== request.current) return;
-        if (isUnauthorized(err)) router.replace("/login");
-        else setLoadError(userFacingError(err, "Could not load activity."));
-      } finally {
-        if (id === request.current) setListLoading(false);
-      }
-    },
-    [router],
-  );
+  const detailed = expanded || !!(accountId || categoryId || reviewOnly) ||
+    JSON.stringify(view) !== JSON.stringify(initial());
+  const load = useCallback(async (hid: string) => {
+    const id = ++request.current;
+    setListLoading(true);
+    setLoadError("");
+    try {
+      const page = detailed
+        ? await api.listAllTransactions(hid).then(items => ({items, total: items.length}))
+        : await api.listTransactions(hid, 20);
+      if (id !== request.current) return;
+      setTransactions(page.items);
+      count(page.total);
+      markComplete(page.items.length === page.total);
+    } catch (err) {
+      if (id !== request.current) return;
+      if (isUnauthorized(err)) { setTransactions([]); router.replace("/login"); }
+      else setLoadError(userFacingError(err, "Could not load activity."));
+    } finally {
+      if (id === request.current) setListLoading(false);
+    }
+  }, [router, detailed]);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const households = await api.listHouseholds();
-        const hid = households[0]?.id ?? null;
-
-        if (!hid) {
-          setReady(true);
-          return;
-        }
-        const [cats, accs] = await Promise.all([api.listCategories(hid), api.listAccounts(hid)]);
-        setHouseholdId(hid);
-        setCategories(cats);
-        setAccounts(accs);
-        setReady(true);
-      } catch (err) {
-        if (isUnauthorized(err)) router.replace("/login");
-        else {
-          setReady(true);
-          setLoadError(userFacingError(err));
-        }
-      }
-    })();
+    let live = true;
+    void api.listHouseholds().then(async households => {
+      if (!live) return;
+      const hid = households[0]?.id;
+      if (!hid) { setReady(true); return; }
+      setHouseholdId(hid);
+      setListLoading(true);
+      setReady(true);
+      const [cats, accs] = await Promise.all([api.listCategories(hid), api.listAccounts(hid, true)]);
+      if (live) { setCategories(cats); setAccounts(accs); }
+    }).catch(err => {
+      if (!live) return;
+      if (isUnauthorized(err)) router.replace("/login");
+      else { setReady(true); setLoadError(userFacingError(err)); }
+    });
+    return () => { live = false; request.current++; };
   }, [router]);
 
   useEffect(() => {
-    if (!ready || !householdId) return;
-    setEditing(null);
-    const timer = setTimeout(() => void load(householdId), 180);
-    return () => {
-      clearTimeout(timer);
-      request.current++;
-    };
-  }, [load, householdId, ready]);
-
-  const report = analyzeView(
-    transactions.filter(
-      (t) =>
-        (!categoryId || t.category_id === categoryId) &&
-        (!accountId || t.account_id === accountId) &&
-        (!reviewOnly || t.needs_review),
-    ),
-    view,
-  );
+    if (!householdId || complete) return;
+    void load(householdId);
+    return () => { request.current++; };
+  }, [load, householdId, complete]);
+  const cashIds = useMemo(() => new Set(accounts.filter(a => !isInvestment(a)).map(a => a.id)), [accounts]);
+  const report = useMemo(() => analyzeView(
+    transactions.filter(t => (view.chart === "list" || cashIds.has(t.account_id)) &&
+      (!categoryId || t.category_id === categoryId) &&
+      (!accountId || t.account_id === accountId) && (!reviewOnly || t.needs_review)), view,
+  ), [transactions, categoryId, accountId, reviewOnly, view, cashIds]);
+  const displayed = expanded ? limit : 20;
   function reset() {
     setAccountId("");
     setCategoryId("");
     setReviewOnly(false);
     change(initial());
-    more(80);
+    more(60);
     setEditing(null);
   }
   const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
@@ -261,23 +269,37 @@ export default function TransactionsPage() {
 
   return (
     <AppShell householdId={householdId} onRefresh={reload}>
-      <div className="page-header">
+      <div className="page-header activity-head">
         <div>
-          <h1>Activity</h1>
-          <p>Review transactions and teach Woney how to categorize similar purchases.</p>
+          {expanded && <button className="text-action" onClick={() => navigate(false)}>‹ Activity</button>}
+          <h1 tabIndex={-1}>{expanded ? "Transactions" : "Activity"}</h1>
         </div>
-        <Link className="btn btn-ghost" href="/connect?tab=documents">
-          Statements
+        <Link className="btn btn-primary" href="/connect">
+          Add an activity
         </Link>
       </div>
 
       <ViewControls
         rows={transactions}
+        unavailable={listLoading || !householdId}
+        onApplying={setApplying}
+        completeRows={complete ? undefined : async () => {
+          if (!householdId || listLoading) throw new Error("Activity is loading. Try again in a moment.");
+          const id = request.current;
+          const rows = await api.listAllTransactions(householdId).catch(() => {
+            throw new Error("Couldn’t check all merchants. Try again.");
+          });
+          if (id !== request.current) throw new Error("Activity changed. Try again.");
+          setTransactions(rows);
+          count(rows.length);
+          markComplete(true);
+          return rows;
+        }}
         view={view}
         change={(v) => {
           change(v);
           setEditing(null);
-          more(80);
+          more(60);
         }}
         mixed
         reset={reset}
@@ -340,29 +362,23 @@ export default function TransactionsPage() {
         </p>
       )}
 
-      {!ready || (listLoading && transactions.length === 0) ? (
-        <TransactionsSkeleton />
+      {!ready || (detailed && !complete && householdId) || (listLoading && transactions.length === 0) ? (
+        loadError ? null : <TransactionsSkeleton />
       ) : (
         <FadeIn>
           {view.chart !== "list" && (
             <div className="tile">
+              <p className="scope-line">Cash activity only. Investment trades stay in the list.</p>
               <ReportBody view={view} data={report} />
             </div>
           )}
           {view.chart === "list" && (
             <>
               <div className="list-card">
-                <AnimatePresence mode="popLayout" initial={false}>
-                  {report.items.slice(0, limit).map((t) => {
+                  {report.items.slice(0, displayed).map((t) => {
                     const pref = t.category_id ? catMap[t.category_id] : undefined;
                     return (
-                      <motion.div
-                        key={t.id}
-                        layout={!reduceMotion}
-                        initial={reduceMotion ? false : { opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
-                        transition={{ duration: reduceMotion ? 0 : 0.2, ease: ROW_EASE }}
+                      <div key={t.id}
                         style={{ borderBottom: "1px solid var(--border)" }}
                       >
                         <div className="txn-row" style={{ borderBottom: "none" }}>
@@ -375,6 +391,7 @@ export default function TransactionsPage() {
                               {t.needs_review ? " · needs review" : ""}
                               <button
                                 type="button"
+                                disabled={applying}
                                 onClick={() => setEditing(editing === t.id ? null : t.id)}
                                 style={{
                                   marginLeft: 8,
@@ -415,12 +432,14 @@ export default function TransactionsPage() {
                             />
                           </div>
                         )}
-                      </motion.div>
+                      </div>
                     );
                   })}
-                </AnimatePresence>
-                {report.items.length > limit && (
-                  <button className="btn btn-ghost" onClick={() => more(limit + 80)}>
+                {!expanded && (complete ? report.items.length : total) > 20 && (
+                  <button className="text-action more-rows" onClick={() => navigate(true)}>Show all transactions</button>
+                )}
+                {expanded && report.items.length > limit && (
+                  <button className="btn btn-ghost more-rows" onClick={() => more(limit + 60)}>
                     Show more
                   </button>
                 )}

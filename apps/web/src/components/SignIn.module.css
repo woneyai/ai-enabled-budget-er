@@ -1,0 +1,86 @@
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  margin-top: 8px;
+  font-size: 0.9rem;
+}
+
+.actions :is(a, button) {
+  display: inline-flex;
+  align-items: center;
+  font: inherit;
+  font-weight: 650;
+  min-height: 44px;
+}
+
+.actions button:disabled {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: #807e79;
+  opacity: 1;
+}
+
+.checks {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 5px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.checks li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.checks svg {
+  position: relative;
+  top: 2px;
+  flex: 0 0 15px;
+}
+
+.checks [data-met="true"] {
+  color: #11624d;
+}
+
+label.linkChoice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 44px;
+  margin: 0 0 20px;
+  cursor: pointer;
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+
+.linkChoice input[type="checkbox"] {
+  flex: 0 0 19px;
+  width: 19px;
+  height: 19px;
+  min-height: 19px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: #11624d;
+  cursor: pointer;
+}
+
+.linkChoice strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--auth-ink);
+}
+
+.linkChoice span span {
+  font-size: 0.87rem;
+  font-weight: 450;
+  color: var(--muted);
+}

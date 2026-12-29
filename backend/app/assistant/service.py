@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.assistant.models import Conversation, Message
+from app.assistant.models import ChatMemory, Conversation, Message
 from app.assistant.offline import OfflineReply, offline_request, prepare_reply
 from app.assistant.privacy import redact_user_text
 from app.assistant.tools import run_tool
@@ -161,7 +161,8 @@ async def chat(db: AsyncSession, conversation: Conversation, user_text: str) -> 
             .order_by(Message.created_at.desc(), Message.id.desc()).limit(5)
         )
         history = list(recent)
-        evidence = await evidence_for(db, conversation.household_id, question, history)
+        memory = await db.get(ChatMemory, (conversation.user_id, conversation.household_id))
+        evidence = await evidence_for(db, conversation.household_id, question, history, memory)
         reply = await generate(db, conversation.user_id, evidence)
         if not history and conversation.title == "Chat":
             conversation.title = evidence.brief.topic.replace("_", " ").capitalize()

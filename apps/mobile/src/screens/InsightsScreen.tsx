@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line, Path } from "react-native-svg";
 import {
-  analyzeView, defaultView, merchantLabel, normalizePrompt, type NamedAmount, type TransactionResponse, type ViewSpec,
+  analyzeView, defaultView, recurringPayments, spendingChanges, merchantLabel, normalizePrompt, type NamedAmount, type TransactionResponse, type ViewSpec,
 } from "@woney/api-client";
 import { api } from "../api";
 import { Action, Link, Page, TransactionLine, ui } from "../components/Ledger";
@@ -16,11 +16,55 @@ export function InsightsScreen({ householdId, seed, serial }: { householdId: str
   const resource = useData(useCallback(() => cashReportRows(api, householdId), [householdId]));
   return (
     <Page title="Insights" resource={resource}>
-      {resource.data && <Analysis key={serial} rows={resource.data} seed={seed} />}
+      {resource.data && (seed ? <Analysis key={serial} rows={resource.data} seed={seed} />
+        : <Trends key={serial} rows={resource.data} />)}
       <Text style={ui.caption}>Cash flow includes transfers and excludes investments. Each currency is shown separately.</Text>
       <Link label="Refresh insights" disabled={resource.busy} onPress={resource.refresh} />
     </Page>
   );
+}
+
+function Trends({rows}: { rows: TransactionResponse[] }) {
+  const [days, setDays] = useState("30");
+  const [currency, select] = useState("CAD");
+  const [kind, show] = useState<"line" | "sankey">("line");
+  const view = useMemo(() => defaultView(currency, Number(days)), [currency, days]);
+  const data = useMemo(() => analyzeView(rows, view), [rows, view]);
+  const differences = useMemo(() => spendingChanges(rows, currency, view.from, view.to), [rows, currency, view]);
+  const recurring = useMemo(() => recurringPayments(rows, currency, view.to), [rows, currency, view.to]);
+  const signed = (n: number) => (n > 0 ? "+" : "") + money(n, currency);
+  return <>
+    <View style={ui.between}>
+      <Segments values={["7","30","90","365"]} labels={{"7":"7d","30":"30d","90":"90d","365":"1y"}}
+        value={days} onChange={setDays} />
+      <Segments values={currenciesFor(rows)} value={currency} onChange={select} />
+    </View>
+    <Text style={ui.detail}>{dayLabel(view.from)} – {dayLabel(view.to)}</Text>
+    {differences && <View style={ui.form}>
+      <Text style={ui.heading} accessibilityRole="header">What changed</Text>
+      <Text style={ui.amount}>{money(differences.current,currency)} spent</Text>
+      <Text style={ui.detail}>{differences.comparable ? signed(differences.change) + " vs. the previous period"
+        : "Activity in both periods is needed to compare spending."}</Text>
+      {differences.changes.slice(0,4).map(c => <View style={ui.between} key={c.name}>
+        <Text style={[ui.title,ui.grow]}>{c.name}</Text>
+        <Text style={[ui.detail,{color:c.change > 0 ? colors.danger : colors.positive}]}>{signed(c.change)}</Text>
+      </View>)}
+      <Text style={ui.caption}>Recorded debits, excluding tagged transfers, card payments and investments. Missing records affect comparisons.</Text>
+    </View>}
+    <View style={ui.form}>
+      <Text style={ui.heading} accessibilityRole="header">Possible recurring payments</Text>
+      {recurring.slice(0,4).map(r => <View key={r.id}>
+        <View style={ui.between}><Text style={[ui.title,ui.grow]}>{r.name}</Text><Text style={ui.amount}>{money(r.amount,currency)}</Text></View>
+        <Text style={ui.detail}>{r.interval} · {dayLabel(r.date)}{r.amount !== r.previous ? " · Was " + money(r.previous, currency) : ""}</Text>
+      </View>)}
+      {!recurring.length && <Text style={ui.detail}>No recent weekly or monthly pattern found.</Text>}
+      <Text style={ui.caption}>Based on three regularly spaced payments per account and merchant in the past 120 days.</Text>
+    </View>
+    <Text style={ui.heading}>Cash flow</Text>
+    <Segments values={["line","sankey"] as const} labels={{line:"Timeline"}} value={kind} onChange={show}/>
+    {kind === "sankey" ? <CashFlowReport data={data.sankey} period={dayLabel(view.from) + " – " + dayLabel(view.to)} />
+      : <Trend result={data} currency={currency} />}
+  </>;
 }
 
 export function labelsFor(rows: TransactionResponse[]) {
@@ -31,7 +75,7 @@ export function currenciesFor(rows: TransactionResponse[]) {
   return [...new Set(["CAD", "USD", ...rows.map((t) => t.currency).filter((c) => /^[A-Z]{3}$/.test(c) && c !== "XXX")])];
 }
 
-export function Analysis({ rows, document = false, seed }: { rows: TransactionResponse[]; document?: boolean; seed?: ViewSpec }) {
+export function Analysis({ rows, document = false, seed, onList }: { rows: TransactionResponse[]; document?: boolean; seed?: ViewSpec; onList?: (view: ViewSpec) => void }) {
   const initial = { ...defaultView(document ? rows[0]?.currency : "CAD", document ? 0 : 30), chart: "sankey" as const };
   const [view, setView] = useState<ViewSpec>(() =>
     seed ? normalizePrompt(seed, { ...seed, currency: seed.currency || "CAD" }) : initial);
@@ -41,7 +85,7 @@ export function Analysis({ rows, document = false, seed }: { rows: TransactionRe
   const result = useMemo(() => analyzeView(rows, view), [rows, view]);
   const period = view.from && view.to ? `${dayLabel(view.from)} to ${dayLabel(view.to)}`
     : view.from ? `From ${dayLabel(view.from)}` : view.to ? `To ${dayLabel(view.to)}` : "All dates";
-  function change(next: ViewSpec) { setCount(20); setView(next); }
+  function change(next: ViewSpec) { if (onList && next.chart === "list") return onList(next); setCount(20); setView(next); }
   const range = ["7", "30", "90", "0"].find((n) => {
     const { from, to } = defaultView(view.currency, Number(n));
     return from === view.from && to === view.to;
@@ -49,7 +93,7 @@ export function Analysis({ rows, document = false, seed }: { rows: TransactionRe
   const line = view.chart === "line";
   return (
     <>
-      <Segments values={["sankey", "pie", "bar", "line", "list"] as const}
+      <Segments values={["list","bar","pie","line","sankey"] as const} labels={{line:"Timeline"}}
         value={view.chart} onChange={(chart) => change({ ...view, chart })} />
       <View style={ui.between}>
         <Segments values={["7", "30", "90", "0"]} value={range}
@@ -104,6 +148,7 @@ export function Amounts({ title, values, currency, pie }: {
   title: string; values: NamedAmount[]; currency: string; pie: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [chosen, choose] = useState<string | null>(null);
   const cents = values.map((row) => Math.round(Number(row.amount) * 100));
   const total = cents.reduce((a, b) => a + b, 0);
   const max = Math.max(1, ...cents);
@@ -130,7 +175,9 @@ export function Amounts({ title, values, currency, pie }: {
       </View>}
       {pie && cents.length > 7 && <Text style={ui.caption}>The last slice combines all entries after the first six.</Text>}
       {values.slice(0, expanded ? values.length : 7).map((value, i) => (
-        <View key={i} accessible style={{ gap: 6 }}>
+        <Pressable key={i} accessible accessibilityRole="button" accessibilityState={{selected: chosen === value.name}}
+          onPress={() => choose(chosen === value.name ? null : value.name)}
+          style={[ui.touch, { gap: 6, borderRadius: 8, padding: 6 }, chosen === value.name && {backgroundColor:colors.accentSoft}]}>
           <View style={ui.between}>
             <View style={[ui.row, { flexBasis: 107, flexGrow: 1, columnGap: 7 }]}>
               <View style={[styles.dot, { backgroundColor: palette[Math.min(i, 6)] }]} />
@@ -140,7 +187,8 @@ export function Amounts({ title, values, currency, pie }: {
           </View>
           {!pie && <View style={ui.track}><View style={{ width: `${cents[i] / max * 100}%`, height: 6,
             backgroundColor: palette[Math.min(i, 6)] }} /></View>}
-        </View>
+          {chosen === value.name && <Text style={ui.caption}>{(cents[i] / total * 100).toFixed(2)}% of {money(total / 100, currency)}</Text>}
+        </Pressable>
       ))}
       {values.length > 7 && <Link label={expanded ? "Show fewer" : `Show all ${values.length}`}
         onPress={() => setExpanded(!expanded)} />}

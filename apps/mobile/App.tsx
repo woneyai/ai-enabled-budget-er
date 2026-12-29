@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable,
   Text, View, useWindowDimensions,
@@ -80,6 +80,15 @@ export default function App() {
       </SafeAreaView>
     </SafeAreaProvider>
   );
+}
+
+// Preserve drafts in visited tabs, but defer refresh requests until the tab returns.
+function ScreenRevision({ active, revision, children }: {
+  active: boolean; revision: number; children: ReactNode;
+}) {
+  const seen = useRef(revision);
+  useEffect(() => { if (active) seen.current = revision; }, [active, revision]);
+  return <Revision.Provider value={active ? revision : seen.current}>{children}</Revision.Provider>;
 }
 
 function SignedIn({ user, onChanged, onSignOut }: {
@@ -189,14 +198,13 @@ function SignedIn({ user, onChanged, onSignOut }: {
         {household && visited.map((id) => (
           <View key={`${household.id}/${id}`} style={[ui.grow, tab !== id && { display: "none" }]}
             accessibilityElementsHidden={id !== tab} importantForAccessibility={id === tab ? "auto" : "no-hide-descendants"}>
+            <ScreenRevision active={tab === id} revision={revision}>
             {id === "home" && <HomeScreen household={household} onOpenConnect={() => open("connect")}
               onOpenGoals={() => { setPlanTab("goals"); open("plan"); }}
               onOpenActivity={() => open("txns")} onOpenCashFlow={() => {
                 setInsights(({ id }) => ({ id: id + 1 })); open("insights");
               }} />}
             {id === "txns" && <TransactionsScreen householdId={household.id} onChanged={invalidate}
-              onInsights={(view) => { setInsights(({ id }) => ({ id: id + 1, view })); open("insights"); }}
-              onUpload={() => open("upload")}
               onConnect={() => open("connect")} />}
             {id === "insights" && <InsightsScreen householdId={household.id} seed={insights.view} serial={insights.id} />}
             {id === "plan" && <PlanScreen householdId={household.id} onChanged={invalidate}
@@ -207,6 +215,7 @@ function SignedIn({ user, onChanged, onSignOut }: {
             {id === "connect" && <ConnectScreen householdId={household.id} onReturn={invalidate}
               onUpload={() => open("upload")}
               onHome={() => open("home")} />}
+            </ScreenRevision>
           </View>
         ))}
       </Revision.Provider>

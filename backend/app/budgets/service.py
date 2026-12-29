@@ -45,23 +45,44 @@ async def propose_budget_from_history(
     """Create a flexible budget with category targets from last 90 days of spend."""
     await ensure_default_categories(db)
     start_hist = date.today() - timedelta(days=89)
+    spends = await _bucket_spending(db, household_id, currency, start_hist)
+
+    budget = await _create_proposal(db, household_id, name, currency, spends)
+    await db.commit()
+    await db.refresh(budget)
+    return budget
+
+
+async def _bucket_spending(
+    db: AsyncSession,
+    household_id: uuid.UUID,
+    currency: str,
+    start: date,
+    category_ids: list[uuid.UUID] | None = None,
+) -> dict[uuid.UUID, Decimal]:
+    # Enrichment is unique per transaction. A corrected category replaces
+    # the automatic one. Same-category credits return money to that bucket.
+    scopes = [cash_scope(household_id, currency, start), Category.slug.not_in(("income", "transfers"))]
+    if category_ids is not None:
+        scopes.append(TransactionEnrichment.category_id.in_(category_ids))
     result = await db.execute(
         select(
             TransactionEnrichment.category_id,
             func.sum(Transaction.amount),
         )
+        .join(Category, Category.id == TransactionEnrichment.category_id)
         .join(Transaction, Transaction.id == TransactionEnrichment.transaction_id)
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
-        .where(
-            cash_scope(household_id, currency, start_hist),
-            TransactionEnrichment.category_id.is_not(None),
-            Transaction.amount < 0,
-        )
+        .where(*scopes)
         .group_by(TransactionEnrichment.category_id)
     )
-    spends = {cat_id: abs(total or Decimal("0")) for cat_id, total in result.all()}
+    return {cat_id: -total for cat_id, total in result.all()}
 
+
+async def _create_proposal(
+    db: AsyncSession, household_id: uuid.UUID, name: str, currency: str, spends: dict[uuid.UUID, Decimal]
+) -> Budget:
     budget = Budget(household_id=household_id, name=name, currency=currency, mode="flexible")
     db.add(budget)
     await db.flush()
@@ -83,8 +104,6 @@ async def propose_budget_from_history(
                 rollover=True,
             )
         )
-    await db.commit()
-    await db.refresh(budget)
     return budget
 
 
@@ -123,6 +142,9 @@ async def save_plan(
         period = await _current_period(db, budget.id)
         if plan.revision != _revision(budget, period):
             raise HTTPException(409, "The budget changed. Refresh before editing again.")
+
+    if plan.name is not None:
+        budget.name = plan.name
 
     if period is None:
         start, end = month_bounds()
@@ -275,23 +297,12 @@ async def budget_status(
     ).scalars().all()
     if not cats:
         return []
-    spending = await db.execute(
-        select(TransactionEnrichment.category_id, func.sum(Transaction.amount))
-        .join(Transaction, Transaction.id == TransactionEnrichment.transaction_id)
-        .join(Account, Account.id == Transaction.account_id)
-        .join(BankConnection, BankConnection.id == Account.connection_id)
-        .where(
-            cash_scope(budget.household_id, budget.currency, period.start_date),
-            TransactionEnrichment.category_id.in_([bc.category_id for bc in cats]),
-            Transaction.date <= period.end_date,
-            Transaction.amount < 0,
-        )
-        .group_by(TransactionEnrichment.category_id)
+    spent = await _bucket_spending(
+        db, budget.household_id, budget.currency, period.start_date, [bc.category_id for bc in cats]
     )
-    spent = dict(spending.all())
     rows = []
     for bc in cats:
-        actual = abs(spent.get(bc.category_id, Decimal(0)))
+        actual = spent.get(bc.category_id, Decimal(0))
         rows.append(
             {
                 "category_id": bc.category_id,

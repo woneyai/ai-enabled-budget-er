@@ -1,4 +1,4 @@
-import type { BudgetDetailResponse, BudgetPlanRequest } from "./types";
+import type { BudgetDetailResponse, BudgetPlanRequest, CategoryResponse } from "./types";
 
 export interface BudgetBranch {
   id: string;
@@ -69,6 +69,62 @@ export function budgetDraft(
 
 export function budgetBalance({ total, branches }: BudgetDraft): number {
   return branches.reduce((left, branch) => left - branch.cents, total);
+}
+
+export function spendingBuckets(categories: CategoryResponse[], budget?: BudgetDetailResponse | null) {
+  // Keep older allocations editable, even if the category is no longer offered.
+  const existing = new Set(budget?.categories.map(row => row.category_id));
+  return categories.filter(c => existing.has(c.id) || !["income", "transfers"].includes(c.slug));
+}
+
+export type BucketLimits = Record<string, string>;
+
+export function bucketLimits(budget?: BudgetDetailResponse | null): BucketLimits {
+  return Object.fromEntries((budget?.categories ?? []).map(c => [c.category_id, c.target]));
+}
+
+// The simple editor works on entire categories. Keep Sankey branch order,
+// custom labels and unassigned funds when a different category is edited.
+export function bucketDraft(
+  limits: BucketLimits, names: Record<string, string>, budget?: BudgetDetailResponse | null,
+) {
+  const old = budgetDraft(budget, names);
+  const counts = new Map<string, number>();
+  for (const b of old.branches) counts.set(b.categoryId, (counts.get(b.categoryId) ?? 0) + 1);
+  const splits = new Set([...counts].filter(([, n]) => n > 1).map(([id]) => id));
+  const branches = old.branches
+    .filter(b => splits.has(b.categoryId) || b.categoryId in limits)
+    .map(b => splits.has(b.categoryId) ? b : { ...b, cents: parseBudgetAmount(limits[b.categoryId]) ?? 0 });
+  for (const [categoryId, amount] of Object.entries(limits)) {
+    if (counts.has(categoryId)) continue;
+    const label = [...(names[categoryId] || "Category")].slice(0, 60).join("");
+    branches.push({ id: categoryId, categoryId, label, cents: parseBudgetAmount(amount) ?? 0 });
+  }
+  const unassigned = budgetBalance(old);
+  const total = branches.reduce((sum, b) => sum + b.cents, unassigned);
+  return { branches, total, unassigned, splits };
+}
+
+export function namedBudgetPlan(
+  name: string, draft: BudgetDraft, householdId: string, currency: string, budget?: BudgetDetailResponse | null,
+): BudgetPlanRequest {
+  if (!name.trim() || name.trim().length > 120) throw new Error("Give this budget a name of up to 120 characters.");
+  if (!draft.branches.length) throw new Error("Choose a bucket and set its monthly limit.");
+  return { ...budgetPlanRequest(draft, householdId, currency, budget), name: name.trim() };
+}
+
+/** Accept integer cents. Avoid rounding a near-full bucket to 100% or a small overrun to 0%. */
+export function planProgress(current: number, target: number, goal = false) {
+  const percent = target > 0 ? Math.max(0, current * 100 / target) : current > 0 ? 100 : 0;
+  const fill = Math.min(100, percent);
+  const over = !goal && current > target;
+  const tone = goal ? "positive" : over ? "danger" : fill >= 80 ? "warning" : "positive";
+  const value = over ? percent - 100 : fill;
+  const text = value > 0 && value < 0.1 ? "<0.1" : !over && value < 100 && value > 99.9 ? ">99.9" :
+    String(Math.round(value * 10) / 10);
+  const label = target <= 0 ? (over ? "Over limit" : "No limit") : goal ? text + "% funded" :
+    over ? text + "% over" : current < 0 ? "Net credit" : text + "% used";
+  return { fill, tone, label, over } as const;
 }
 
 function validateAllocation({ categoryId, label, cents }: Allocation, others: BudgetBranch[]) {

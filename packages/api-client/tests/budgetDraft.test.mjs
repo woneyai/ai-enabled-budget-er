@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   budgetBalance, budgetDraft, budgetHistory, budgetPlanRequest, changeBudget, parseBudgetAmount, stepBudget,
+  bucketDraft, bucketLimits, namedBudgetPlan, planProgress, spendingBuckets,
 } from "../src/budgetDraft.ts";
 import { budgetFlow } from "../src/budgetFlow.ts";
 
@@ -17,6 +18,36 @@ const draft = budgetDraft(budget, names);
 const [food, housing] = draft.branches;
 const split = { type: "split", id: food.id, label: "  Delivery  ", categoryId: "food", cents: 3302 };
 const request = (d) => budgetPlanRequest(d, "home", "CAD", budget);
+
+test("named alternatives retain the original revision, split labels and unassigned funds", () => {
+  const existing = { ...budget, ...request({ ...changeBudget(draft, split), total: 180005 }) };
+  const buckets = bucketDraft({ ...bucketLimits(existing), housing: "1350", travel: "40.25" },
+    { ...names, travel: "Travel" }, existing);
+  assert.deepEqual([...buckets.splits], ["food"]);
+  const body = namedBudgetPlan("  Tight month  ", buckets, "home", "CAD", existing);
+  assert.equal(body.name, "Tight month");
+  assert.equal(body.revision, "a");
+  assert.equal(body.planned_amount, "1690.30");
+  assert.deepEqual(body.allocations.slice(0, 2), existing.allocations.slice(0, 2));
+  const simple = bucketDraft({ food: "15.09" }, names);
+  assert.equal(namedBudgetPlan("Lunch", simple, "home", "CAD").budget_id, null);
+  assert.throws(() => namedBudgetPlan("  ", simple, "home", "CAD"), /name/);
+  assert.throws(() => namedBudgetPlan("Lunch", bucketDraft({}, names), "home", "CAD"), /bucket/);
+  const categories = ["income", "transfers", "dining"].map(slug => ({ slug, id: slug }));
+  assert.deepEqual(spendingBuckets(categories), [categories[2]]);
+});
+
+test("progress describes excess separately from usage and never rounds early to complete", () => {
+  assert.equal(planProgress(0, 100).tone, "positive");
+  assert.equal(planProgress(80, 100).tone, "warning");
+  assert.equal(planProgress(100, 100).label, "100% used");
+  assert.deepEqual(planProgress(125, 100), { fill: 100, tone: "danger", label: "25% over", over: true });
+  assert.equal(planProgress(10001, 10000).label, "<0.1% over");
+  assert.equal(planProgress(-10, 100).label, "Net credit");
+  assert.equal(planProgress(40, 0).label, "Over limit");
+  assert.equal(planProgress(9999, 10000, true).label, ">99.9% funded");
+  assert.equal(planProgress(100, 100, true).tone, "positive");
+});
 
 test("budget inputs keep cents exact on either decimal keypad and reject ambiguous values", () => {
   for (const [value, expected] of [

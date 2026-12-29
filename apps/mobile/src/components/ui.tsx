@@ -1,6 +1,7 @@
 import { StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
-import { categoryMeta, colors, passwordScore, type CategoryKey } from "../theme";
+import { categoryMeta, colors, type CategoryKey } from "../theme";
+import { passwordScore } from "@woney/api-client";
 
 function Glyph({
   name,
@@ -130,25 +131,12 @@ export function CategoryIcon({ name }: { name?: string | null }) {
 }
 
 export function PasswordStrength({ password }: { password: string }) {
-  if (!password) return null;
-  const { score, label, checks } = passwordScore(password);
-  const barColor = score < 3 ? colors.warning : colors.accent;
-
+  const { checks } = passwordScore(password);
   return (
-    <View style={styles.meter}>
-      <View style={styles.bars}>
-        {[1, 2, 3, 4].map((i) => (
-          <View
-            key={i}
-            style={[styles.bar, i <= score ? { backgroundColor: barColor } : null]}
-          />
-        ))}
-      </View>
-      <Text style={styles.meterLabel}>
-        Password strength is <Text style={{ fontWeight: "700", color: colors.text }}>{label.toLowerCase()}</Text>
-      </Text>
+    <View style={styles.meter} accessibilityLiveRegion="polite">
       {checks.map((c) => (
-        <Text key={c.id} style={[styles.check, c.ok && styles.checkOk]}>
+        <Text key={c.id} style={[styles.check, c.ok && styles.checkOk]}
+          accessibilityLabel={c.label + (c.ok ? " met" : " needed")}>
           {c.ok ? "✓" : "○"} {c.label}
         </Text>
       ))}
@@ -165,14 +153,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   meter: { marginTop: 8, marginBottom: 4 },
-  bars: { flexDirection: "row", gap: 6, marginBottom: 6 },
-  bar: {
-    flex: 1,
-    height: 4,
-    borderRadius: 999,
-    backgroundColor: colors.border,
-  },
-  meterLabel: { color: colors.muted, fontSize: 14, marginBottom: 4 },
   check: { color: colors.muted, fontSize: 14, marginTop: 2 },
-  checkOk: { color: colors.accent },
+  checkOk: { color: colors.positive },
 });

@@ -127,6 +127,13 @@ async def test_connect_syncs_accounts_and_transactions(client, register_payload)
     everyday = next(a for a in accounts if a["name"] == "Neo Everyday")
     assert everyday["balance"] == "1023.11"
     assert everyday["masked_number"] == "4523"
+    assert everyday["latest_amount"] is None
+    movement = await client.get(
+        f"/v1/connections/accounts?household_id={household_id}&include_movement=true", headers=headers
+    )
+    assert movement.status_code == 200
+    newest = [a["latest_amount"] for a in movement.json() if a["latest_amount"] is not None]
+    assert len(newest) == 1 and Decimal(newest[0]) > 0
 
     resp = await client.get(
         f"/v1/connections/transactions?household_id={household_id}", headers=headers
@@ -293,3 +300,21 @@ async def test_live_bank_link_requires_mfa(client, register_payload):
     )
     assert resp.status_code == 403
     assert resp.json()["detail"] == "mfa_required"
+
+def test_price_snapshot_keeps_prior_days_and_resets_changed_positions():
+    from datetime import UTC, datetime
+
+    from app.connections.models import Holding
+    from app.connections.provider import ProviderHolding
+    from app.connections.service import _previous_quotes
+
+    when = datetime(2026, 7, 19, 12, tzinfo=UTC)
+    row = Holding(symbol="ABC", currency="CAD", as_of=when, price=Decimal("12.34"))
+    position = ProviderHolding("1", "ABC", None, Decimal(2), Decimal(13), Decimal(26), "CAD")
+    assert _previous_quotes(row, position, when) == []
+    row.price_history = [{"date": "2026-07-18", "price": "10"}]
+    assert _previous_quotes(row, position, when.replace(day=20)) == [
+        {"date": "2026-07-18", "price": "10"}, {"date": "2026-07-19", "price": "12.34"},
+    ]
+    row.symbol = "DEF"
+    assert _previous_quotes(row, position, when.replace(day=20)) == []

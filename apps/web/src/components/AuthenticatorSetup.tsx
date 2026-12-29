@@ -73,7 +73,7 @@ export function AuthenticatorSetup({ linked, onLinked, onContinue }: {
         <>
           <p className="muted" style={{ margin: 0 }}>
             {linked ? "Use your authenticator app or a recovery code when signing in."
-              : "Email verification is on. Add an authenticator to use a code from your phone instead of email."}
+              : "Add an authenticator app to require a code at every sign-in, including Google or Apple."}
           </p>
           <button className={linked ? "btn btn-ghost" : "btn btn-primary"} type="button" disabled={busy} onClick={act}>
             {busy ? "Starting…" : linked ? "Regenerate recovery codes" : "Add authenticator app"}
@@ -87,7 +87,7 @@ export function AuthenticatorSetup({ linked, onLinked, onContinue }: {
         <form className="stack" style={{ gap: 12 }} onSubmit={e => { e.preventDefault(); void act(); }}>
           {enrollment && <>
             <p className="muted" style={{ margin: 0 }}>
-              Scan with your authenticator app or enter the setup key manually. Keep both private.
+              Scan with any app that supports time-based codes (TOTP), or enter the setup key manually. Keep both private.
             </p>
             <QRCodeSVG value={enrollment.otpauth_uri} marginSize={4} size={195} level="M"
               style={{ maxWidth: "100%", height: "auto", borderRadius: 10 }} role="img" aria-label="Authenticator setup QR code" />

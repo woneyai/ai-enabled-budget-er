@@ -3,18 +3,17 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
-import { isMfaChallenge } from "@woney/api-client";
+import { isMfaChallenge, passwordScore } from "@woney/api-client";
 import { AuthBrand } from "@/components/AuthBrand";
 import { AuthAlert, FadeIn } from "@/components/MotionEnter";
 import { SsoButtons } from "@/components/SsoButtons";
 import { SignInRetry, SignInWait, useSignInOptions } from "@/components/SignInOptions";
-import { PasswordStrength } from "@/components/ui";
+import { PasswordChecks } from "@/components/PasswordChecks";
 import { afterSignIn } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
 import { kickoffBankSync } from "@/lib/bankSync";
 import { authErrorMessage, getApiStatus } from "@/lib/errors";
 import { mfaChallengeHref } from "@/lib/mfaChallenge";
-import { passwordScore } from "@/lib/ui";
 
 function loginAccountExistsHref(message: string): string {
   const q = new URLSearchParams();
@@ -36,8 +35,8 @@ export default function RegisterPage() {
     e.preventDefault();
     if (stage !== "form" || open !== true) return;
     setError(null);
-    if (strength.score < 3) {
-      setError("Choose a stronger password before continuing.");
+    if (!strength.valid) {
+      setError("Complete each password requirement before continuing.");
       return;
     }
     setStage("creating");
@@ -143,14 +142,14 @@ export default function RegisterPage() {
                     type="password"
                     autoComplete="new-password"
                     minLength={10}
-                    maxLength={128}
+                    aria-describedby="password-checks"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
                   />
-                  <PasswordStrength password={password} />
+                  <PasswordChecks checks={strength.checks} />
                 </div>
-                <button className="btn btn-primary btn-block" disabled={open !== true || stage === "creating" || strength.score < 3 || !displayName.trim()}>
+                <button className="btn btn-primary btn-block" disabled={open !== true || stage === "creating" || !strength.valid || !displayName.trim()}>
                   {stage === "creating" ? "Creating…" : "Create account"}
                 </button>
               </form>

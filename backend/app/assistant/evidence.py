@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assistant.generated import Aim, Brief, Evidence, Fact, Finding, Topic, failure
+from app.assistant.models import ChatMemory
 from app.assistant.offline import _CATEGORIES, _money, offline_request, select_spending
 from app.assistant.tools import run_tool
 from app.core.money import quantize_money
@@ -64,7 +65,7 @@ def _aim(question: str) -> Aim:
     return "summarize"
 
 
-def _resolve(question: str, history: list[str]) -> tuple[str, dict, str]:
+def _resolve(question: str, history: list[str], memory: ChatMemory | None = None) -> tuple[str, dict, str]:
     # Only inherit missing parts. A new merchant, currency, or time window
     # overrides the previous filter. A new standalone question starts fresh.
     intent, args, _ = offline_request(question)
@@ -121,6 +122,13 @@ def _resolve(question: str, history: list[str]) -> tuple[str, dict, str]:
         ):
             intent = "spending"
             args.update(by_merchant=False, search_labels=False)
+    if memory:
+        # Apply defaults after resolving follow-ups. Never override a stated filter
+        # or narrow a multi-currency balance / goal query to the saved currency.
+        if not _CURRENCY.search(context):
+            args["currency"] = memory.currency
+        if not period and not explicit_month and not args["period"]:
+            args["days"] = memory.days
     return intent, args, context
 
 
@@ -211,13 +219,13 @@ async def _paired_spending(
 
 
 async def evidence_for(
-    db: AsyncSession, household_id: uuid.UUID, question: str, history: list[str]
+    db: AsyncSession, household_id: uuid.UUID, question: str, history: list[str], memory: ChatMemory | None = None,
 ) -> Evidence:
     q = question.strip().lower()
     for topic, pattern in _EDUCATION.items():
         if re.search(pattern, q) and not re.search(r"\b(?:spent|spending|income|balance|goals?)\b", q):
             return _result(topic, "learn", {}, [], [])
-    intent, args, context = _resolve(q, history)
+    intent, args, context = _resolve(q, history, memory)
     aim = _aim(q)
     currency = args["currency"]
     facts: dict[Fact, str] = {}
