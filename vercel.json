@@ -3,10 +3,5 @@
   "framework": "nextjs",
   "installCommand": "node scripts/vercel-install.js && npm install",
   "buildCommand": "npm run build:web",
-  "outputDirectory": "apps/web/.next",
-  "git": {
-    "deploymentEnabled": {
-      "bank-readiness-0101": false
-    }
-  }
+  "outputDirectory": "apps/web/.next"
 }
