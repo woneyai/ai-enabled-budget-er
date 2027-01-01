@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./bankAccess";
 export * from "./client";
 export * from "./passwords";
 export * from "./balances";
