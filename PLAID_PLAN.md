@@ -19,7 +19,7 @@ The Plaid Build Kit dashboard read for the existing test team lists Sandbox, lim
 
 ## Configure only after approval
 
-1. Apply migrations through `0027_bank_consent`. Keep a stable database encryption key. Keep both `WONEY_PLAID_ROLLOUT` and `WONEY_FLINKS_ROLLOUT` disabled on public infrastructure. Do not change the registration or statement flags.
+1. Apply migrations through `0028_bank_mfa`. Keep a stable database encryption key. Keep both `WONEY_PLAID_ROLLOUT` and `WONEY_FLINKS_ROLLOUT` disabled on public infrastructure. Do not change the registration or statement flags.
 2. Verify the client in the Dashboard. Use a separate restricted staging deployment for tests. The server alone receives `WONEY_PLAID_CLIENT_ID`, `WONEY_PLAID_SECRET` and `WONEY_PLAID_ENV`. Set the environment to `sandbox` with `WONEY_PLAID_ROLLOUT=test` for simulation. Never copy a production credential to a preview build.
 3. Use `WONEY_PLAID_COUNTRY_CODES=CA` and `WONEY_PLAID_PRODUCTS=transactions`. The default history request is 365 days. The bank may supply less. Cached balances can be delayed. No real-time Balance product is purchased.
 4. For OAuth, the public app origin must appear in `WONEY_CORS_ORIGINS`. Use that exact HTTPS origin for `WONEY_PUBLIC_APP_URL` and append `/connect/plaid/return` for `WONEY_PLAID_REDIRECT_URI`. Register the matching staging or production URI separately. Use no query or fragment. Configure `WONEY_PLAID_WEBHOOK_URL` as the HTTPS API origin followed by `/v1/connections/plaid/webhook`. Render's external URL provides the default.
@@ -27,6 +27,8 @@ The Plaid Build Kit dashboard read for the existing test team lists Sandbox, lim
 
 ## Verification and recovery
 
+- Review [automated monitoring and its limits](docs/monitoring.md). Verify operator MFA directly with each provider. Customer authenticator checks cannot establish administrator MFA coverage.
+- Test a password or Google session without a recent Woney authenticator check. Hosted Link must stay unloaded until the user verifies their authenticator. Email codes and recovery codes alone cannot authorize bank linking. The server accepts proof for 45 minutes in the same session and reserves 25 minutes of that window for bank redirects when starting Link. The user can still disconnect without a fresh code.
 - An owner with MFA chooses or creates a sole-member personal household in Account, selects Plaid in Add an activity and reviews consent. Test and imported histories must stay in a different household. A live household remains private after disconnect.
 - In staging Sandbox, use [synthetic credentials](https://plaid.com/docs/sandbox/test-credentials/) with a supported Canadian test bank. Test a second household with different spending, a supported OAuth test institution and update mode. The Tartan-Dominion shortcut tests exchange and ingestion without exercising Link. The older December 23 Sandbox result predates this revision.
 - Check the same tab returns with the original Link token. Woney stores encrypted continuation data on the server with a 25-minute expiry and removes expired attempts during subsequent issuance. The tab stores references only. An update must repair the existing Item. An expired or wrong-person callback must fail.

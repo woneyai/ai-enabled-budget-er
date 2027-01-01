@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { usePlaidLink } from "react-plaid-link";
-import type { ConnectionResponse } from "@woney/api-client";
+import { ApiError, type ConnectionResponse } from "@woney/api-client";
+import { OtpInput } from "./OtpInput";
 import { rememberConnection } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
 import { getApiDetail, isUnauthorized, userFacingError } from "@/lib/errors";
@@ -51,33 +52,85 @@ export function PlaidConnect(props: Props) {
   return <PlaidAttempt key={attempt} {...props} retry={() => setAttempt((n) => n + 1)} />;
 }
 
-function PlaidAttempt({ resume, householdId, reconnectId, sandbox, onBusy, retry }: Props & { retry: () => void }) {
-  const router = useRouter();
-  const [token, setToken] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
-  const [stalled, setStalled] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
-  const request = useRef<ReturnType<typeof api.createPlaidLinkToken> | null>(null);
-  const attemptId = useRef<string | undefined>(undefined);
-  const resumed = useRef(false);
-  const active = useRef(false);
-  const phase = useRef<"idle" | "open" | "submitted">("idle");
+type AttemptProps = Props & { retry: () => void };
+type Prepared = { token: string; id?: string };
 
-  function signIn() {
+function useBankSignIn() {
+  const router = useRouter();
+  return () => {
     rememberConnection("plaid");
     router.replace("/login");
+  };
+}
+
+function BankVerification({ enroll, retry, onBusy }: {
+  enroll: boolean; retry: () => void; onBusy: Props["onBusy"];
+}) {
+  const signIn = useBankSignIn();
+  const [setup, setSetup] = useState(enroll);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [entry, setEntry] = useState(0);
+  if (setup) return <>
+    <p>Set up an authenticator app in Account security, then come back to link your bank.</p>
+    <Link href="/account#security" className="btn btn-primary">Set up an authenticator</Link>
+  </>;
+
+  async function verify() {
+    if (busy || code.length !== 6) return;
+    setBusy(true);
+    onBusy(true);
+    setError("");
+    try {
+      await api.verifyBankMfa(code);
+      retry();
+    } catch (err) {
+      if (isUnauthorized(err)) return signIn();
+      const detail = getApiDetail(err);
+      if (detail === "bank_totp_required") return setSetup(true);
+      setError(err instanceof ApiError && err.status === 429
+        ? "Too many attempts. Wait a few minutes before trying again."
+        : detail === "bank_code_invalid"
+          ? "That code is invalid or already used. Try the next code from your app."
+          : "We couldn’t verify your code. Try again in a moment.");
+      setCode("");
+      setEntry((n) => n + 1);
+    } finally {
+      onBusy(false);
+      setBusy(false);
+    }
   }
 
+  return (
+    <form method="post" onSubmit={(event) => { event.preventDefault(); void verify(); }}
+      style={{ display: "grid", gap: 16, maxWidth: 400 }}>
+      <label htmlFor="bank-code">Enter the six-digit Woney code from your authenticator app to continue to Plaid.</label>
+      <OtpInput id="bank-code" key={entry} aria-label="Authenticator code" value={code}
+        onChange={setCode} autoFocus disabled={busy} errorKey={error} />
+      {error && <div role="alert" className="error">{error}</div>}
+      <button className="btn btn-primary" type="submit" disabled={busy || code.length !== 6}>
+        {busy ? "Verifying…" : "Verify and continue"}
+      </button>
+    </form>
+  );
+}
+
+function PlaidAttempt(props: AttemptProps) {
+  const { resume, householdId, reconnectId, retry, onBusy } = props;
+  const signIn = useBankSignIn();
+  const [prepared, setPrepared] = useState<Prepared | null>(null);
+  const [verification, setVerification] = useState<"enroll" | "verify" | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const request = useRef<ReturnType<typeof api.createPlaidLinkToken> | null>(null);
   useEffect(() => {
-    active.current = true;
     let cancelled = false;
     // Keep the in-flight request across React's development effect replay.
     request.current ??= resume
       ? api.resumePlaidLink(householdId, resume.attemptId, reconnectId || undefined)
       : api.createPlaidLinkToken(householdId, reconnectId || undefined);
     request.current.then((result) => {
-      if (cancelled || phase.current !== "idle") return;
+      if (cancelled) return;
       if (!result.link_token || Boolean(result.update_mode) !== Boolean(reconnectId)) {
         setFailure({ message: "We couldn’t prepare this bank link. Please try again." });
         return;
@@ -86,18 +139,44 @@ function PlaidAttempt({ resume, householdId, reconnectId, sandbox, onBusy, retry
         setFailure({ message: "This bank link expired. Start again from your accounts." });
         return;
       }
-      attemptId.current = result.attempt_id ?? undefined;
-      setToken(result.link_token);
+      setPrepared({ token: result.link_token, id: result.attempt_id ?? undefined });
     }).catch((err) => {
-      if (cancelled || phase.current !== "idle") return;
+      if (cancelled) return;
       if (isUnauthorized(err)) signIn();
+      else if (getApiDetail(err) === "bank_totp_required") setVerification("enroll");
+      else if (getApiDetail(err) === "bank_mfa_required") setVerification("verify");
       else setFailure(failureFor(err, false));
     });
-    return () => {
-      cancelled = true;
-      active.current = false;
-    };
+    return () => { cancelled = true; };
   }, [householdId, reconnectId, resume]);
+
+  if (verification) return <BankVerification enroll={verification === "enroll"} retry={retry} onBusy={onBusy} />;
+  if (failure) return <div className="plaid-recovery">
+    <p className="error" role="alert">{failure.message}</p>
+    {failure.review ? <Link className="btn btn-primary" href="/account#connections">Review linked banks</Link>
+      : resume ? <Link className="btn btn-primary" href="/connect?tab=plaid">Start a new link</Link>
+      : <button type="button" className="btn btn-primary" onClick={retry}>Try again</button>}
+  </div>;
+  if (!prepared) return <button type="button" className="btn btn-primary" disabled>Preparing Link…</button>;
+  // The SDK requests Plaid's script on mount, even when its token is null.
+  return <VerifiedLink {...props} {...prepared} />;
+}
+
+function VerifiedLink({ resume, householdId, reconnectId, sandbox, onBusy, retry, token, id }: AttemptProps & Prepared) {
+  const router = useRouter();
+  const signIn = useBankSignIn();
+  const [loaded, setLoaded] = useState(false);
+  const [stalled, setStalled] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const attemptId = useRef(id);
+  const resumed = useRef(false);
+  const active = useRef(false);
+  const phase = useRef<"idle" | "open" | "submitted">("idle");
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
   async function save(create: () => Promise<ConnectionResponse>) {
     if (!active.current || phase.current === "submitted") return;

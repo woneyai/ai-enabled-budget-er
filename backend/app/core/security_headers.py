@@ -1,4 +1,4 @@
-"""Bank-grade-ish HTTP security headers for the API."""
+"""Response security and cache defaults for the API."""
 
 from __future__ import annotations
 
@@ -13,6 +13,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
         response = await call_next(request)
         settings = get_settings()
+        # Cover both successful requests and rejected requests, including cookie
+        # refresh and the initial sign-in before there is a bearer token.
+        if request.url.path.startswith("/v1/"):
+            response.headers.setdefault("Cache-Control", "private, no-store")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")

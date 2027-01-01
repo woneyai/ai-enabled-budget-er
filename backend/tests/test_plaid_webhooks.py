@@ -195,7 +195,7 @@ async def test_authentication_checks_original_bytes_signature_age_and_size(clien
     other = ec.generate_private_key(ec.SECP256R1())
     for headers in (
         {}, {"Plaid-Verification": "malformed"},
-        {"Plaid-Verification": jwt.encode({}, "synthetic", algorithm="HS256", headers={"kid": "test-key"})},
+        {"Plaid-Verification": jwt.encode({}, "synthetic-plaid-webhook-tests-only", algorithm="HS256", headers={"kid": "test-key"})},
         signed(bank, raw, kid="invalid kid"),
     ):
         assert (await client.post(URL, content=raw, headers=headers)).status_code == 401

@@ -538,6 +538,10 @@ export class WoneyClient {
     );
   }
 
+  verifyBankMfa(code: string) {
+    return this.request<void>("POST", "/v1/auth/mfa/bank", { code }, { auth: true });
+  }
+
   resumePlaidLink(householdId: string, attemptId: string, connectionId?: string) {
     return this.request<{ link_token: string; update_mode?: boolean; attempt_id?: string | null }>(
       "POST", "/v1/connections/plaid/link-resume",

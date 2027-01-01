@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
@@ -5,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.account.email import public_email_available
-from app.auth import service
+from app.auth import bank_mfa, service
 from app.auth.cookies import (
     clear_refresh_cookie,
     public_token_pair,
@@ -15,6 +16,7 @@ from app.auth.cookies import (
 from app.auth.models import SecurityEvent
 from app.auth.passwords import encode_password, matches_password
 from app.auth.schemas import (
+    BankMfaRequest,
     GoogleIdentityRequest,
     LoginRequest,
     LogoutRequest,
@@ -62,8 +64,11 @@ async def _issue_and_set_cookie(
     response: Response,
     request: Request,
     user_id,
+    *, mfa_verified_at: datetime | None = None,
 ) -> TokenPair:
-    pair = await service.issue_token_pair(db, user_id, request.headers.get("user-agent"))
+    pair = await service.issue_token_pair(
+        db, user_id, request.headers.get("user-agent"), mfa_verified_at=mfa_verified_at,
+    )
     set_refresh_cookie(response, pair.refresh_token, request)
     return TokenPair(**public_token_pair(request, pair.access_token, pair.refresh_token))
 
@@ -160,6 +165,7 @@ async def mfa_verify(
         )
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, MFA_CHALLENGE_EXPIRED_DETAIL)
     user, challenge = pending
+    prior_totp_step = user.last_totp_step
     if not await service.verify_login_mfa(db, user, challenge, body.code, link_google=body.link_google):
         await record_security_event(
             db, event_type="mfa_verify_failed", user_id=user.id, request=request,
@@ -176,7 +182,21 @@ async def mfa_verify(
         db, event_type="mfa_verify_success", user_id=user.id, request=request,
         meta={"linked_provider": "google"} if body.link_google else None,
     )
-    return await _issue_and_set_cookie(db, response, request, user.id)
+    # Only a successful TOTP check advances the one-use step. An email or
+    # recovery code may complete sign-in but cannot authorize bank linking.
+    verified_at = challenge.consumed_at if user.last_totp_step != prior_totp_step else None
+    return await _issue_and_set_cookie(db, response, request, user.id, mfa_verified_at=verified_at)
+
+
+@router.post("/mfa/bank", status_code=status.HTTP_204_NO_CONTENT)
+async def verify_bank_mfa(
+    body: BankMfaRequest, user: CurrentUser, db: DbDep, request: Request, response: Response,
+) -> None:
+    response.headers["Cache-Control"] = "private, no-store"
+    if not get_settings().plaid_configured:
+        raise HTTPException(403, "Bank linking is paused.")
+    check_rate_limit(request, bucket=f"bank-mfa:{user.id}", limit=5, window_seconds=300, per_ip=False)
+    await bank_mfa.verify(db, user, request, body.code)
 
 
 @router.post("/mfa/resend", response_model=MfaChallengeResponse)

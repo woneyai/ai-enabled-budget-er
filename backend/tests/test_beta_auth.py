@@ -203,6 +203,8 @@ def sign_google(monkeypatch, register_payload):
     monkeypatch.setattr(settings, "google_oauth_client_secret", None)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     jwk = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    # Each test signs with a new fixture key. Isolate PyJWT's client cache too.
+    monkeypatch.setattr(google_identity, "_google_keys", jwt.PyJWKClient("https://fixture.invalid/keys"))
     monkeypatch.setattr(
         google_identity._google_keys, "fetch_data", lambda: {"keys": [{**jwk, "kid": "fixture"}]}
     )
@@ -386,7 +388,7 @@ async def test_google_link_rolls_back_if_session_cannot_be_created(
     sent = production_mail(monkeypatch)
     pending = (await submit(client, sign_google(await nonce(client)))).json()
 
-    async def unavailable(*_):
+    async def unavailable(*_, **_kwargs):
         raise HTTPException(503, "Unavailable")
 
     monkeypatch.setattr("app.auth.service.issue_token_pair", unavailable)

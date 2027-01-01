@@ -30,9 +30,10 @@ def check_rate_limit(
     bucket: str,
     limit: int,
     window_seconds: int,
+    per_ip: bool = True,
 ) -> None:
     """Raise 429 if this client exceeded `limit` hits in `window_seconds`."""
-    key = f"{bucket}:{_client_ip(request)}"
+    key = f"{bucket}:{_client_ip(request)}" if per_ip else bucket
     now = time.monotonic()
     cutoff = now - window_seconds
     with _lock:

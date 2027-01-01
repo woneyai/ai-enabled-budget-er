@@ -90,6 +90,11 @@ class MfaActivateRequest(BaseModel):
     code: str = Field(min_length=6, max_length=8)
 
 
+class BankMfaRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(pattern=r"^[0-9]{6}$", repr=False)
+
+
 class MfaActivateResponse(BaseModel):
     recovery_codes: list[str]
 

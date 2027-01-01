@@ -71,6 +71,7 @@ def feed(monkeypatch):
         assert path == "/transactions/sync"
         assert body["count"] == 500
         assert body["options"]["personal_finance_category_version"] == "v2"
+        assert not body["options"].get("include_original_description")
         cursors.append(body.get("cursor"))
         result = queue.pop(0)
         if isinstance(result, Exception):

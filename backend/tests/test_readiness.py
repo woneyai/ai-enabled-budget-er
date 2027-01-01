@@ -83,6 +83,7 @@ async def test_database_readiness_does_not_block_liveness(client, monkeypatch, s
 
         async def execute(stmt):
             assert "LIMIT 0" in str(stmt)
+            assert "s.mfa_verified_at" in str(stmt) and "auth_sessions s" in str(stmt)
             if state == "slow":
                 await asyncio.sleep(30)
             if state == "missing_schema":

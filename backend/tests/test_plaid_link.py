@@ -1,16 +1,27 @@
 """Synthetic lifecycle tests exercise the public Woney API with a local Plaid double."""
 
+from contextlib import aclosing
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
+import jwt
+import pyotp
 import pytest
+from sqlalchemy import update
 
+from app.auth import bank_mfa
+from app.auth.models import AuthSession
 from app.connections.plaid import PlaidProvider
 from app.connections.provider import ProviderError
 from app.core.config import get_settings
-from tests.conftest import disable_mfa, register_and_login
+from app.core.database import get_db
+from app.main import app
+from tests.conftest import disable_mfa, enable_mfa, register_and_login
 
 BASE = "/v1/connections"
 LINK = f"{BASE}/plaid"
+STEP_UP = "/v1/auth/mfa/bank"
 
 
 async def owner(client, payload):
@@ -18,6 +29,29 @@ async def owner(client, payload):
     headers = {"Authorization": "Bearer " + login["access_token"]}
     household = (await client.get("/v1/households/", headers=headers)).json()[0]["id"]
     return login, headers, {"household_id": household}
+
+
+def next_totp(secret):
+    # Activation consumed the current time step. Use the next allowed step.
+    return pyotp.TOTP(secret).at(datetime.now(UTC) + timedelta(seconds=30))
+
+
+async def bank_step_up(client, login, headers):
+    code = next_totp(await enable_mfa(client, login))
+    response = await client.post(STEP_UP, headers=headers, json={"code": code})
+    assert response.status_code == 204 and not response.content
+    assert "no-store" in response.headers["cache-control"]
+
+
+async def age_proof(minutes):
+    async with aclosing(app.dependency_overrides[get_db]()) as sessions:
+        db = await anext(sessions)
+        await db.execute(
+            update(AuthSession).where(
+                AuthSession.revoked_at.is_(None), AuthSession.mfa_verified_at.is_not(None),
+            ).values(mfa_verified_at=datetime.now(UTC) - timedelta(minutes=minutes))
+        )
+        await db.commit()
 
 
 @pytest.fixture
@@ -135,8 +169,8 @@ async def test_canadian_fixture_permissions_and_income(client, register_payload,
 
 async def test_beta_consent_callback_and_kill_switch(client, register_payload, monkeypatch, bank):
     """Production contract with a local provider double. No real account or API key."""
-    _, headers, data = await owner(client, register_payload)
-    _, other, second = await owner(client, dict(register_payload, email="maple@example.org"))
+    login, headers, data = await owner(client, register_payload)
+    other_login, other, second = await owner(client, dict(register_payload, email="maple@example.org"))
     settings = get_settings()
     redirect = "https://woneyai.vercel.app/connect/plaid/return"
     for key, value in dict(
@@ -154,6 +188,10 @@ async def test_beta_consent_callback_and_kill_switch(client, register_payload, m
     assert status["flinks_mode"] == "disabled"
     assert (await client.post(BASE + "/flinks/portal", headers=headers, json=data)).status_code == 403
     assert (await client.post(BASE + "/", headers=headers, json=dict(**data, login_id="unverified"))).status_code == 403
+    blocked = await client.post(start, headers=headers, json=data)
+    assert blocked.status_code == 403 and blocked.json()["detail"] == "bank_totp_required"
+    await bank_step_up(client, login, headers)
+    await bank_step_up(client, other_login, other)
     assert (await client.post(LINK + "/sandbox", headers=headers, json=data)).status_code == 404
     target = await client.get(BASE + "/bank-target", headers=headers, params=data)
     assert len(target.json()["target"]) == 64 and "no-store" in target.headers["cache-control"]
@@ -185,6 +223,137 @@ async def test_beta_consent_callback_and_kill_switch(client, register_payload, m
     assert (await client.post(complete, headers=headers, json={"attempt_id": update["attempt_id"]})).status_code == 200
     assert (await client.post(resume, headers=headers, json=repair)).status_code == 409
     monkeypatch.setattr(settings, "plaid_rollout", "disabled")
+    # No additional proof may be required to revoke bank access.
+    monkeypatch.setattr(bank_mfa, "PROOF_LIFETIME", timedelta(0))
     assert (await client.post(f"{BASE}/{cid}/sync", headers=headers)).status_code == 403
     assert (await client.post(f"{LINK}/{cid}/disconnect", headers=headers)).json()["status"] == "disconnected"
     assert len(bank["removed"]) == 1
+
+
+@pytest.mark.parametrize("production", [True, False])
+async def test_beta_test_bank_also_requires_a_recent_code(
+    client, register_payload, monkeypatch, bank, production,
+):
+    login, headers, data = await owner(client, register_payload)
+    monkeypatch.setattr(get_settings(), "beta_mode", not production)
+    if production:
+        monkeypatch.setattr(get_settings(), "env", "production")
+    monkeypatch.setattr(get_settings(), "plaid_rollout", "test")
+    assert (await client.get(BASE + "/bank-target", headers=headers, params=data)).status_code == 200
+    sandbox = LINK + "/sandbox"
+    denied = await client.post(sandbox, headers=headers, json=data)
+    assert denied.status_code == 403 and denied.json()["detail"] == "bank_totp_required"
+    secret = await enable_mfa(client, login)
+    # An email-only session gains no proof just by enrolling an authenticator.
+    cid = str(uuid4())
+    protected = (
+        (sandbox, data),
+        (LINK + "/link-token", data),
+        (LINK + "/link-token", dict(**data, connection_id=cid)),
+        (LINK + "/link-resume", dict(**data, attempt_id=str(uuid4()))),
+        (LINK, dict(**data, public_token="fixture-link")),
+        (f"{LINK}/{cid}/reauth-complete", {}),
+    )
+    for path, body in protected:
+        result = await client.post(path, headers=headers, json=body)
+        assert result.status_code == 403 and result.json()["detail"] == "bank_mfa_required"
+    assert "redirect" not in bank and bank["sample"] == 0
+    code = next_totp(secret)
+    assert (await client.post(STEP_UP, headers=headers, json={"code": code})).status_code == 204
+    replay = await client.post(STEP_UP, headers=headers, json={"code": code})
+    assert replay.status_code == 400 and replay.json() == {"detail": "bank_code_invalid"}
+    assert (await client.post(sandbox, headers=headers, json=data)).status_code == 201
+    assert bank["sample"] == 1
+
+
+async def test_authenticator_login_is_session_bound_through_refresh(
+    client, register_payload, monkeypatch, bank,
+):
+    login, original, data = await owner(client, register_payload)
+    secret = await enable_mfa(client, login)
+    settings = get_settings()
+    # Live mode requires the same protection outside the private beta.
+    for key, value in dict(
+        plaid_env="production", plaid_rollout="live", public_app_url="https://woneyai.vercel.app",
+        plaid_webhook_url="https://api.example.org/v1/connections/plaid/webhook",
+        plaid_redirect_uri="https://woneyai.vercel.app/connect/plaid/return",
+    ).items():
+        monkeypatch.setattr(settings, key, value)
+    assert settings.plaid_mode == "live" and not settings.public_beta
+    challenge = (await client.post("/v1/auth/login", json=register_payload)).json()
+    assert challenge["primary_method"] == "totp"
+    login = (await client.post("/v1/auth/mfa/verify", json={
+        "challenge_token": challenge["challenge_token"], "code": next_totp(secret),
+    })).json()
+    verified = {"Authorization": "Bearer " + login["access_token"]}
+    start = LINK + "/link-token"
+    assert (await client.post(start, headers=original, json=data)).status_code == 403
+    attempt = (await client.post(start, headers=verified, json=data)).json()
+    returning = dict(**data, attempt_id=attempt["attempt_id"])
+    assert (await client.post(LINK + "/link-resume", headers=original, json=returning)).status_code == 403
+    # A refresh must preserve the original timestamp. At 21 minutes there
+    # is enough time left to resume a Link, but not to begin a new one.
+    await age_proof(21)
+    rotated = (await client.post("/v1/auth/refresh", json={"refresh_token": login["refresh_token"]})).json()
+    active = {"Authorization": "Bearer " + rotated["access_token"]}
+    assert (await client.post(start, headers=verified, json=data)).status_code == 401
+    assert (await client.post(start, headers=active, json=data)).status_code == 403
+    assert (await client.post(LINK + "/link-resume", headers=active, json=returning)).json() == attempt
+    await age_proof(45)
+    for path, payload in (
+        (LINK + "/link-resume", returning), (LINK, dict(**returning, public_token="fixture-link")),
+    ):
+        expired = await client.post(path, headers=active, json=payload)
+        assert expired.status_code == 403 and expired.json()["detail"] == "bank_mfa_required"
+    logout = await client.post("/v1/auth/logout", json={"refresh_token": rotated["refresh_token"]})
+    assert logout.status_code == 204
+    denied = await client.post(STEP_UP, headers=active, json={"code": "123456"})
+    assert denied.status_code == 401
+
+
+async def test_recovery_login_has_no_bank_proof_and_rate_limit_is_per_account(
+    client, register_payload, monkeypatch, bank,
+):
+    _, headers, data = await owner(client, register_payload)
+    secret = (await client.post("/v1/auth/mfa/enroll", headers=headers)).json()["secret"]
+    code = pyotp.TOTP(secret).now()
+    activation = (await client.post("/v1/auth/mfa/activate", headers=headers, json={"code": code})).json()
+    challenge = (await client.post("/v1/auth/login", json=register_payload)).json()
+    recovered = (await client.post("/v1/auth/mfa/verify", json={
+        "challenge_token": challenge["challenge_token"], "code": activation["recovery_codes"][0],
+    })).json()
+    second = {"Authorization": "Bearer " + recovered["access_token"]}
+    monkeypatch.setattr(get_settings(), "beta_mode", True)
+    monkeypatch.setattr(get_settings(), "plaid_rollout", "test")
+    denied = await client.post(LINK + "/link-token", headers=second, json=data)
+    assert denied.status_code == 403 and denied.json()["detail"] == "bank_mfa_required"
+    recovery_code = activation["recovery_codes"][1]
+    invalid = await client.post(STEP_UP, headers=second, json={"code": recovery_code})
+    assert invalid.status_code == 422 and recovery_code not in invalid.text
+    for attempt in range(5):
+        # Rotate the source address and session. Neither resets the account limit.
+        source = headers if attempt % 2 else second
+        failed = await client.post(
+            STEP_UP, headers={**source, "X-Forwarded-For": f"192.0.2.{attempt}"}, json={"code": code},
+        )
+        assert failed.status_code == 400 and code not in failed.text
+    blocked = await client.post(STEP_UP, headers=second, json={"code": next_totp(secret)})
+    assert blocked.status_code == 429
+
+
+async def test_legacy_session_needs_refresh_and_cannot_inherit_proof(
+    client, register_payload, monkeypatch, bank,
+):
+    login, headers, data = await owner(client, register_payload)
+    settings = get_settings()
+    monkeypatch.setattr(settings, "beta_mode", True)
+    monkeypatch.setattr(settings, "plaid_rollout", "test")
+    await bank_step_up(client, login, headers)
+    # Simulate an access token created before session IDs were included.
+    claims = jwt.decode(login["access_token"], settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    del claims["sid"]
+    legacy = {"Authorization": "Bearer " + jwt.encode(claims, settings.jwt_secret, algorithm=settings.jwt_algorithm)}
+    assert (await client.get(BASE + "/bank-target", headers=legacy, params=data)).status_code == 200
+    assert (await client.post(LINK + "/link-token", headers=legacy, json=data)).status_code == 401
+    assert (await client.post(STEP_UP, headers=legacy, json={"code": "123456"})).status_code == 401
+    assert "redirect" not in bank

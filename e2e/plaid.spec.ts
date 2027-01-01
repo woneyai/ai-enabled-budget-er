@@ -35,6 +35,8 @@ async function fixtures(page: Page) {
     linkFailure: "",
     saveFailure: "",
     scriptBlocked: false,
+    scriptLoads: 0,
+    verifications: 0,
     posts: [] as Array<{ path: string; body: unknown }>,
   };
   const bank = () => ({
@@ -48,6 +50,7 @@ async function fixtures(page: Page) {
     const request = route.request();
     const url = new URL(request.url());
     if (url.href === script) {
+      state.scriptLoads++;
       if (state.scriptBlocked) return route.abort();
       return route.fulfill({ contentType: "text/javascript", body: linkFixture });
     }
@@ -67,9 +70,15 @@ async function fixtures(page: Page) {
       case "/v1/connections/bank/sync":
         state.status = "active";
         return json(bank());
+      case "/v1/auth/mfa/bank":
+        if (!/^\d{6}$/.test(body.code) || ++state.verifications === 1) {
+          return json({ detail: "bank_code_invalid" }, 400);
+        }
+        state.linkFailure = "";
+        return route.fulfill({ status: 204 });
       case plaid + "/link-resume":
       case plaid + "/link-token":
-        if (state.linkFailure) return json({ detail: state.linkFailure }, 503);
+        if (state.linkFailure) return json({ detail: state.linkFailure }, state.linkFailure.startsWith("bank_") ? 403 : 503);
         return json({
           link_token: body.connection_id ? "update" : "new", update_mode: !!body.connection_id,
           ...(state.oauth ? { attempt_id: "attempt" } : {}),
@@ -199,6 +208,49 @@ test("live mode omits synthetic controls, retries expired tokens and directs dup
   await expect(page.locator("main").getByRole("alert")).toContainText("already linked");
   await expect(page.getByRole("link", { name: "Review linked banks" })).toHaveAttribute("href", "/account#connections");
   expect(state.posts.filter(({ path }) => path === plaid)).toHaveLength(1);
+});
+
+test("requires authenticator enrollment before fetching the Plaid script", async ({ page }) => {
+  const state = await fixtures(page);
+  state.mode = "live";
+  state.linkFailure = "bank_totp_required";
+  await page.goto(connect);
+  await agree(page);
+  await expect(page.getByRole("link", { name: "Set up an authenticator" })).toHaveAttribute("href", "/account#security");
+  expect(state.scriptLoads).toBe(0);
+});
+
+test("a fresh authenticator check precedes Plaid, including a rejected first attempt", async ({ page }) => {
+  const state = await fixtures(page);
+  state.mode = "live";
+  state.linkFailure = "bank_mfa_required";
+  await page.setViewportSize({ width: 360, height: 810 });
+  await page.goto(connect);
+  await agree(page);
+  const verify = page.getByRole("button", { name: "Verify and continue" });
+  await expect(verify).toBeDisabled();
+  await fits(page);
+  const first = page.getByRole("textbox", { name: "Digit 1 of 6" });
+  for (const digit of ["0", "1"]) {
+    await expect(first).toBeFocused();
+    for (let n = 1; n <= 6; n++) {
+      const input = page.getByRole("textbox", { name: `Digit ${n} of 6` });
+      await expect(input).toBeFocused();
+      await input.fill(digit);
+    }
+    expect(state.scriptLoads).toBe(0);
+    await expect(verify).toBeEnabled();
+    await verify.click();
+    if (digit === "0") {
+      await expect(page.locator("main").getByRole("alert")).toContainText("invalid or already used");
+      await expect(first).toHaveValue("");
+    }
+  }
+  await ready(page);
+  expect(state.verifications).toBe(2);
+  expect(state.scriptLoads).toBe(1);
+  await page.getByRole("button", { name: "Open Plaid Link" }).click();
+  await expect.poll(() => linkEvents(page)).toEqual(["create", "open"]);
 });
 
 test("MFA gates initialization and unexpected provider responses remain private", async ({ page }) => {
