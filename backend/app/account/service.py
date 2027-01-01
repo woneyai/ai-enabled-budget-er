@@ -7,13 +7,15 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.account.email import email_configured, send_deletion_code
 from app.account.models import AccountDeletionChallenge
 from app.account.schemas import DeleteRequestResponse
 from app.auth.service import authenticator_enabled, verify_mfa_code, verify_totp
+from app.connections.models import BankConnection
+from app.connections.ownership import personal_bank_history
 from app.core.config import get_settings
 from app.core.security import hash_refresh_token, verify_password
 from app.households.models import Household, HouseholdMember
@@ -48,6 +50,7 @@ async def _recent_request_count(db: AsyncSession, user_id: uuid.UUID) -> int:
 
 
 async def request_deletion(db: AsyncSession, user: User) -> DeleteRequestResponse:
+    await _check_bank_deletion(db, user.id)
     if await _recent_request_count(db, user.id) >= OTP_REQUEST_MAX:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
@@ -214,10 +217,58 @@ async def confirm_deletion(
     await wipe_user(db, user)
 
 
+async def _check_bank_deletion(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Keep credentials until disconnect succeeds. Never transfer personal history."""
+    households = select(HouseholdMember.household_id).where(HouseholdMember.user_id == user_id)
+    owned = households.where(HouseholdMember.role == "owner")
+    has_others = select(HouseholdMember.id).where(
+        HouseholdMember.household_id == BankConnection.household_id,
+        HouseholdMember.user_id != user_id,
+    ).exists()
+    banks = await db.execute(
+        select(
+            BankConnection.status,
+            BankConnection.linked_by_user_id,
+            BankConnection.household_id.in_(owned),
+            has_others,
+        ).where(
+            personal_bank_history(),
+            or_(
+                BankConnection.household_id.in_(households),
+                BankConnection.linked_by_user_id == user_id,
+            ),
+        )
+    )
+    for bank_status, linked_by, owner, shared in banks:
+        if shared:
+            if owner or linked_by == user_id:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Private bank history cannot be transferred to another household member. "
+                    "Contact support before deleting your account.",
+                )
+            continue
+        if bank_status != "disconnected":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Disconnect your banks before deleting your Woney account.",
+            )
+
+
 async def wipe_user(db: AsyncSession, user: User) -> None:
     """Hard-delete the user and sole-owned household data (PII)."""
     user_id = user.id
 
+    # A bank could be linked after a deletion code was issued. Acquire all locks
+    # in a stable order, then re-read bank state before changing any membership.
+    await db.execute(
+        select(Household.id)
+        .join(HouseholdMember, HouseholdMember.household_id == Household.id)
+        .where(HouseholdMember.user_id == user_id)
+        .order_by(Household.id)
+        .with_for_update(of=Household)
+    )
+    await _check_bank_deletion(db, user_id)
     memberships = (
         await db.execute(select(HouseholdMember).where(HouseholdMember.user_id == user_id))
     ).scalars().all()
