@@ -96,7 +96,7 @@ async def livez() -> dict:
 @app.exception_handler(RequestValidationError)
 async def safe_validation_error(request, exc: RequestValidationError):
     # FastAPI's default validation detail can echo sensitive request fields.
-    if request.url.path.startswith(("/v1/auth/", "/v1/account/", "/v1/assistant/")):
+    if request.url.path.startswith(("/v1/auth/", "/v1/account/", "/v1/assistant/", "/v1/connections/")):
         return JSONResponse(
             status_code=422, content={"detail": "Check the submitted fields and try again."},
             headers={"Cache-Control": "no-store"},
@@ -117,6 +117,7 @@ async def healthz() -> dict:
         "database_mode": s.database_mode,
         "private_beta": s.public_beta,
         "statements_enabled": s.statements_enabled,
+        "bank_linking_enabled": s.plaid_configured or s.flinks_mode != "disabled",
         "plaid_configured": s.plaid_configured,
         "plaid_env": s.plaid_env,
         "plaid_mode": s.plaid_mode,
@@ -144,8 +145,9 @@ async def healthz() -> dict:
                 if conn.dialect.name == "postgresql":
                     await conn.execute(text(
                         "SELECT a.balance_verified, u.ai_enabled, u.ai_provider, u.ai_chat_consent, "
-                        "c.household_id, m.updated_at, b.plaid_cursor "
-                        "FROM accounts a, users u, categories c, conversations m, bank_connections b LIMIT 0"
+                        "c.household_id, m.updated_at, b.plaid_cursor, b.bank_mode, b.linked_by_user_id, "
+                        "f.proof, p.expires_at FROM accounts a, users u, categories c, conversations m, "
+                        "bank_connections b, flinks_portals f, plaid_attempts p LIMIT 0"
                     ))
                 else:
                     await conn.execute(text("SELECT 1"))
