@@ -2,7 +2,7 @@ import os
 
 # Configure before app imports read settings.
 os.environ["WONEY_DATABASE_URL"] = "sqlite+aiosqlite://"
-os.environ["WONEY_JWT_SECRET"] = "test-secret"
+os.environ["WONEY_JWT_SECRET"] = "synthetic-woney-authorization-tests-only"
 os.environ["WONEY_OPS_TOKEN"] = "test-ops-token"
 
 import pyotp
