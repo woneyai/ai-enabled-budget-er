@@ -92,6 +92,10 @@ class Settings(BaseSettings):
     flinks_customer_id: str = "43387ca6-0391-4c82-857d-70d95f087ecb"
     flinks_auth_key: str | None = None
     flinks_api_key: str | None = None
+    # Only a deliberate per-provider release can expose a bank in beta.
+    # All live modes also require the explicit release switch in development.
+    flinks_rollout: str = "disabled"
+    flinks_webhook_secret: str | None = None
     flinks_days_of_transactions: str = "Days365"
 
     # Plaid (primary indie path). Sandbox free; Trial/Production for real CA banks.
@@ -103,6 +107,8 @@ class Settings(BaseSettings):
     plaid_country_codes: str = "CA"
     plaid_days_of_transactions: int = 365
     plaid_webhook_url: str | None = None
+    plaid_redirect_uri: str | None = None
+    plaid_rollout: str = "disabled"
 
     # SnapTrade (brokerages: Wealthsimple, IBKR, …). Commercial API key.
     snaptrade_client_id: str | None = None
@@ -145,6 +151,8 @@ class Settings(BaseSettings):
         "plaid_client_id",
         "plaid_secret",
         "plaid_webhook_url",
+        "plaid_redirect_uri",
+        "flinks_webhook_secret",
         "snaptrade_client_id",
         "snaptrade_consumer_key",
         "google_oauth_client_id",
@@ -196,9 +204,7 @@ class Settings(BaseSettings):
         return "https://woneyai.vercel.app"
 
     @property
-    def flinks_connect_url(self) -> str | None:
-        if self.public_beta:
-            return None
+    def flinks_configured_url(self) -> str | None:
         base = self.flinks_base_url.strip().rstrip("/").lower()
         match = re.fullmatch(r"https://([a-z0-9-]+)-api\.private\.fin\.ag", base)
         if not (
@@ -211,10 +217,22 @@ class Settings(BaseSettings):
         return f"https://{match[1]}-iframe.private.fin.ag/v2/"
 
     @property
+    def flinks_connect_url(self) -> str | None:
+        return self.flinks_configured_url if self.flinks_mode != "disabled" else None
+
+    @property
     def flinks_mode(self) -> str:
-        if not (url := self.flinks_connect_url):
+        url = self.flinks_configured_url
+        if not url:
             return "disabled"
-        return "test" if url == "https://toolbox-iframe.private.fin.ag/v2/" else "live"
+        if url == "https://toolbox-iframe.private.fin.ag/v2/":
+            return "test" if self.flinks_rollout == "test" or (
+                not self.public_beta and self.flinks_rollout == "disabled"
+            ) else "disabled"
+        if (self.flinks_rollout == "live" and self.flinks_webhook_secret
+                and self.flinks_customer_id.strip().lower() != "43387ca6-0391-4c82-857d-70d95f087ecb"):
+            return "live"
+        return "disabled"
 
     @field_validator("plaid_env", mode="before")
     @classmethod
@@ -231,12 +249,27 @@ class Settings(BaseSettings):
             return callback
         return None
 
+    def plaid_return_uri(self) -> str | None:
+        origin = self.resolved_public_app_url()
+        if (origin in self.cors_origin_list()
+                and re.fullmatch(r"https://[a-zA-Z0-9.-]+", origin)
+                and self.plaid_redirect_uri == f"{origin}/connect/plaid/return"):
+            return self.plaid_redirect_uri
+        return None
+
     @property
     def plaid_mode(self) -> str:
-        if not self.public_beta and self.plaid_client_id and self.plaid_secret:
-            return {"sandbox": "test", "production": "live"}.get(
-                self.plaid_env.strip().lower(), "disabled"
-            )
+        if not (self.plaid_client_id and self.plaid_secret):
+            return "disabled"
+        if self.plaid_env == "sandbox":
+            return "test" if self.plaid_rollout == "test" or (
+                not self.public_beta and self.plaid_rollout == "disabled"
+            ) else "disabled"
+        if (self.plaid_env == "production" and self.plaid_rollout == "live"
+                and self.plaid_products.strip().lower() == "transactions"
+                and self.plaid_country_codes.strip().upper() == "CA"
+                and self.plaid_callback() and self.plaid_return_uri()):
+            return "live"
         return "disabled"
 
     @property
