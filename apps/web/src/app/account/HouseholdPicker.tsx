@@ -12,10 +12,12 @@ export function HouseholdPicker({ choices, status }: {
   const locked = useRef(false);
   const live = (canLinkBank(status, "plaid") && status?.plaid_mode === "live")
     || (canLinkBank(status, "flinks") && status?.flinks_mode === "live");
-  if (choices.length < 2 && !live) return null;
+  const statements = status?.private_beta === true && status.statements_enabled === true;
+  const canCreate = live || statements;
+  if (choices.length < 2 && !canCreate) return null;
 
   async function create() {
-    if (!live || locked.current) return;
+    if (!canCreate || locked.current) return;
     const label = name.trim();
     if (!label || choices.some(row => row.name.trim().toLowerCase() === label.toLowerCase())) {
       setError("Use a new name so you can tell your households apart.");
@@ -49,9 +51,9 @@ export function HouseholdPicker({ choices, status }: {
       </div>
       <button type="submit" className="btn btn-ghost" disabled={busy || selected === choices[0]?.id}>Switch household</button>
     </form>}
-    {live && <details style={{ marginTop: 12 }}>
+    {canCreate && <details style={{ marginTop: 12 }}>
       <summary style={{ paddingBlock: 12 }}>Create a personal household</summary>
-      <p>Use a separate household for live banks. You’ll be its only member. Your current data stays where it is.</p>
+      <p>{statements ? "Keep statements separate from sample activity and live bank connections." : "Use a separate household for live banks."} You’ll be its only member. Your current data stays where it is.</p>
       <form onSubmit={event => { event.preventDefault(); void create(); }}>
         <div className="field">
           <label htmlFor="new-household">Household name</label>
