@@ -10,6 +10,8 @@ const linkFixture = `
   window.linkEvents = [];
   window.Plaid = { create(config) {
     window.linkEvents.push("create");
+    window.resumedOriginal = config.receivedRedirectUri === location.href
+      && config.token === (location.search.includes("repair") ? "update" : "new");
     window.finishLoading = () => config.onLoad();
     window.cancel = () => config.onExit(null, {});
     window.expire = () => config.onExit({error_code: "INVALID_LINK_TOKEN"}, {});
@@ -27,6 +29,7 @@ const linkFixture = `
 async function fixtures(page: Page) {
   const state = {
     mode: "test",
+    oauth: false,
     mfa: true,
     status: "pending",
     linkFailure: "",
@@ -57,16 +60,20 @@ async function fixtures(page: Page) {
     switch (path) {
       case "/healthz": return json({ plaid_mode: state.mode, flinks_mode: "disabled" });
       case "/v1/users/me": return json({ id: "me", display_name: "Maple", email: "fixture@example.test", mfa_enabled: state.mfa });
-      case "/v1/households/": return json([{ id: "sample" }]);
+      case "/v1/households/": return json([{ id: "sample", name: "Maple household" }]);
       case "/v1/categories/": return json([]);
       case "/v1/categories/icons": return json({ icons: [], colors: [] });
       case "/v1/connections/": return json([bank()]);
       case "/v1/connections/bank/sync":
         state.status = "active";
         return json(bank());
+      case plaid + "/link-resume":
       case plaid + "/link-token":
         if (state.linkFailure) return json({ detail: state.linkFailure }, 503);
-        return json({ link_token: body.connection_id ? "update" : "new", update_mode: !!body.connection_id });
+        return json({
+          link_token: body.connection_id ? "update" : "new", update_mode: !!body.connection_id,
+          ...(state.oauth ? { attempt_id: "attempt" } : {}),
+        });
       case plaid:
       case plaid + "/sandbox":
       case plaid + "/bank/reauth-complete":
@@ -82,6 +89,7 @@ async function fixtures(page: Page) {
 }
 
 const linkEvents = (page: Page) => page.evaluate<string[]>("window.linkEvents");
+const agree = (page: Page) => page.getByRole("button", { name: "Agree and continue" }).click();
 async function ready(page: Page) {
   await expect(page.getByRole("button", { name: "Preparing Link…" })).toBeDisabled();
   await page.waitForFunction("typeof window.finishLoading === 'function'");
@@ -96,6 +104,11 @@ test("prepares once, handles voluntary exit, saves once and manages the pending 
   const state = await fixtures(page);
   await page.setViewportSize({ width: 360, height: 810 });
   await page.goto(connect);
+  await expect(page.getByText("Maple household")).toBeVisible();
+  await expect(page.getByText(/simulated bank only/)).toBeVisible();
+  expect(state.posts).toHaveLength(0);
+  await fits(page);
+  await agree(page);
   await ready(page);
   expect(await linkEvents(page)).toEqual(["create"]);
   const open = page.getByRole("button", { name: "Open Plaid Link" });
@@ -132,6 +145,7 @@ test("Canadian sandbox shortcut uses only the household even if CDN is blocked",
   state.status = "error";
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto(connect);
+  await agree(page);
   await expect(page.getByRole("button", { name: "Reload page" })).toBeVisible();
   await expect(page.getByText(bankName)).toBeVisible();
   await fits(page);
@@ -146,9 +160,11 @@ test("a reauth response repairs the original connection without a new token exch
   const state = await fixtures(page);
   state.status = "reauth";
   await page.goto(connect);
+  await agree(page);
   await page.getByRole("button", { name: "Add test bank" }).click();
   await page.getByRole("link", { name: "Reconnect with Plaid" }).click();
   await expect(page).toHaveURL(/household=sample&reconnect=bank/);
+  await agree(page);
   await ready(page);
   await expect(page.getByRole("button", { name: "Add test bank" })).toHaveCount(0);
   await page.getByRole("button", { name: "Reconnect with Plaid" }).click();
@@ -166,6 +182,8 @@ test("live mode omits synthetic controls, retries expired tokens and directs dup
   const state = await fixtures(page);
   state.mode = "live";
   await page.goto(connect);
+  await expect(page.getByText(/Live banking requires a private household/)).toBeVisible();
+  await agree(page);
   await ready(page);
   await expect(page.getByRole("button", { name: "Add test bank" })).toHaveCount(0);
   const open = page.getByRole("button", { name: "Open Plaid Link" });
@@ -193,6 +211,7 @@ test("MFA gates initialization and unexpected provider responses remain private"
   state.mfa = true;
   state.linkFailure = "plaid_setup";
   await page.reload();
+  await agree(page);
   await expect(page.locator("main").getByRole("alert")).toContainText("Plaid setup is incomplete");
   state.linkFailure = "";
   state.saveFailure = "internal-fixture-error";
@@ -203,4 +222,39 @@ test("MFA gates initialization and unexpected provider responses remain private"
   await expect(page.locator("main").getByRole("alert")).toContainText("Check your linked banks");
   await expect(page.locator("body")).not.toContainText("internal-fixture-error");
   await expect(page.getByRole("button", { name: "Add test bank" })).toHaveCount(0);
+});
+
+
+for (const update of [false, true]) {
+  test("resumes the same Plaid OAuth " + (update ? "repair" : "link") + " exactly once", async ({ page }) => {
+    const state = await fixtures(page);
+    state.mode = "live";
+    state.oauth = true;
+    await page.goto(connect + (update ? "&reconnect=bank" : ""));
+    await agree(page);
+    await ready(page);
+    await page.getByRole("button", {name: update ? "Reconnect with Plaid" : "Open Plaid Link"}).click();
+    await page.goto("/connect/plaid/return?oauth_state_id=" + (update ? "repair" : "initial"));
+    await ready(page);
+    await expect.poll(() => linkEvents(page)).toEqual(["create", "open"]);
+    expect(await page.evaluate("window.resumedOriginal")).toBe(true);
+    await page.evaluate("window.finish(); window.finish()");
+    await expect(page).toHaveURL(/account#connections$/);
+    expect(state.posts.map(row => row.path)).toEqual([
+      plaid + "/link-token", plaid + "/link-resume", update ? plaid + "/bank/reauth-complete" : plaid,
+    ]);
+    expect(state.posts[1].body).toEqual({
+      household_id: "sample", attempt_id: "attempt", ...(update ? {connection_id:"bank"} : {}),
+    });
+    expect(state.posts[2].body).toMatchObject({ attempt_id: "attempt" });
+    expect(await page.evaluate(() => sessionStorage.getItem("woney.plaid.resume"))).toBeNull();
+  });
+}
+
+test("an unsolicited Plaid return cannot start a new bank link", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/connect/plaid/return?oauth_state_id=orphan");
+  await expect(page.locator("main").getByRole("alert")).toContainText("expired");
+  await expect(page.getByRole("link", { name: "Back to accounts" })).toBeVisible();
+  expect(state.posts).toHaveLength(0);
 });

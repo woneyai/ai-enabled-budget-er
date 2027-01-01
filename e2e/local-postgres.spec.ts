@@ -125,13 +125,17 @@ test("local registration, MFA, handoff, demo sync, goals, reports and sign out",
   await expect(diagram).not.toContainText("CAD");
   // Statement-only analysis is separate from chat history and household imports.
   const paper = await page.context().newPage();
+  // The local API budgets by date.today(). Yesterday is outside this month on the first.
+  const today = new Date();
+  const budgetDate = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
+    .map(value => String(value).padStart(2, "0")).join("-");
   await paper.setContent(
     '<pre style="font:14px monospace">Checking statement\nDate Description Amount\n' +
       yesterday +
       " UBER EATS -37.00\n" +
       yesterday +
       " ELM RESTAURANT -82.00\n" +
-      yesterday +
+      budgetDate +
       " AMZN MKTP -56.00\n" +
       yesterday +
       " UBER TRIP -41.00</pre>",
@@ -198,14 +202,15 @@ test("local registration, MFA, handoff, demo sync, goals, reports and sign out",
   await page.getByLabel("Describe this view").fill("Amazon as a list");
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(page.getByLabel("Describe this view")).toHaveValue("");
-  await expect(page.locator(".txn-row")).toContainText(["56.00"]);
-  await page.getByRole("button", { name: "Edit type" }).first().click();
+  const studioPurchase = page.locator(".txn-row").filter({ hasText: "56.00" });
+  await expect(studioPurchase).toHaveCount(1);
+  await studioPurchase.getByRole("button", { name: "Edit type" }).click();
   await page.getByRole("button", { name: "Suggest category" }).click();
   await expect(page.locator(".correction [role=status]")).toBeVisible();
   await page.locator(".correction select").selectOption("new");
   await page.getByLabel("New category").fill("Studio purchases");
   await page.locator(".correction").getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.locator(".txn-row").first()).toContainText("Studio purchases");
+  await expect(studioPurchase).toContainText("Studio purchases");
   await page.goto("/plan");
   await page.getByRole("button", { name: "Create budget" }).click();
   const budgetEditor = page.getByRole("dialog", { name: "Create budget" });
