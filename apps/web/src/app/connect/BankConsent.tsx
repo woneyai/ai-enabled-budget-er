@@ -20,6 +20,10 @@ export function BankConsent({ provider, test, household, children }: {
         " Live banking requires a private household you own, with no other members or sample data."}
     </p>
     {!test && <p><Link href="/account#households">Choose or create a personal household</Link></p>}
+    {provider === "Plaid" && !test && <p>
+      Woney uses this data to track spending and budgets. Select only the accounts you want to share.
+      You’ll need your Woney authenticator app before Plaid opens.
+    </p>}
     <p>Woney can refresh these records until you disconnect in Account. Imported activity stays in your household after you disconnect.</p>
     <p><Link href="/privacy" target="_blank" rel="noreferrer">How Woney uses your data</Link></p>
     <button type="button" className="btn btn-primary" onClick={() => setAccepted(true)}>
