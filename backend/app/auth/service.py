@@ -301,7 +301,8 @@ async def claim_native_sign_in(
 
 
 async def issue_token_pair(
-    db: AsyncSession, user_id: uuid.UUID, user_agent: str | None = None
+    db: AsyncSession, user_id: uuid.UUID, user_agent: str | None = None,
+    *, mfa_verified_at: datetime | None = None,
 ) -> TokenPair:
     settings = get_settings()
     refresh_token = generate_refresh_token()
@@ -309,11 +310,14 @@ async def issue_token_pair(
         user_id=user_id,
         refresh_token_hash=hash_refresh_token(refresh_token),
         user_agent=user_agent[:255] if user_agent else None,
+        mfa_verified_at=mfa_verified_at,
         expires_at=datetime.now(UTC) + timedelta(days=settings.refresh_token_days),
     )
     db.add(session)
     await db.commit()
-    return TokenPair(access_token=create_access_token(user_id), refresh_token=refresh_token)
+    return TokenPair(
+        access_token=create_access_token(user_id, session_id=session.id), refresh_token=refresh_token
+    )
 
 
 async def _find_active_session(db: AsyncSession, refresh_token: str) -> AuthSession | None:
@@ -341,7 +345,9 @@ async def rotate_refresh_token(
         return None
     session.revoked_at = datetime.now(UTC)
     await db.flush()
-    return await issue_token_pair(db, session.user_id, user_agent)
+    return await issue_token_pair(
+        db, session.user_id, user_agent, mfa_verified_at=session.mfa_verified_at
+    )
 
 
 async def active_session_user_id(

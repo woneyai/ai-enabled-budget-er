@@ -23,6 +23,8 @@ class AuthSession(Base):
     )
     refresh_token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     user_agent: Mapped[str | None] = mapped_column(String(255), default=None)
+    # Only a verified TOTP, never an email code, provider assertion or recovery code.
+    mfa_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
