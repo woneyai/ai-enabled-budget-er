@@ -127,7 +127,8 @@ function ConnectInner() {
           }
         }
         if (health.private_beta && tab !== "demo" && tab !== "csv" && !canLinkBank(health, tab)) {
-          setTab(!reconnectId && !params.has("tab") && canLinkBank(health, "flinks") ? "flinks" : "demo");
+          const fallback = health.statements_enabled === true ? "csv" : "demo";
+          setTab(!reconnectId && !params.has("tab") && canLinkBank(health, "flinks") ? "flinks" : fallback);
           return;
         }
         if (cancelled) return;
@@ -258,7 +259,12 @@ function ConnectInner() {
         <div>
           <h1>{reconnectId && canLinkBank(banks, tab) ? "Reconnect your bank" : !banks || beta ? "Add an activity" : "Link accounts"}</h1>
           <p>
-            {!banks ? "Checking available methods…" : beta && !available ? "Explore Woney with sample activity. Live bank connections are paused." : reconnectId && canLinkBank(banks, tab)
+            {!banks ? "Checking available methods…" : beta && !personal && banks.statements_enabled === true && (tab === "csv" || tab === "demo") ? (
+              <>
+                Activity added to <strong style={{ overflowWrap: "anywhere" }}>{household.name}</strong> is visible to everyone in that household.{" "}
+                {!methodBusy && <Link style={{ display: "inline-block", textDecoration: "underline" }} href="/account#households">Switch or create a household</Link>}
+              </>
+            ) : beta && !available ? "Explore Woney with sample activity. Live bank connections are paused." : reconnectId && canLinkBank(banks, tab)
               ? "Sign in with your bank to restore your existing connection."
               : "Choose how to add accounts and transactions to your household."}
           </p>
