@@ -249,7 +249,6 @@ def _parse_plaid_snapshot(
         desc = (
             raw.get("merchant_name")
             or raw.get("name")
-            or raw.get("original_description")
             or "Transaction"
         )
         by_account.setdefault(str(account_id), []).append(

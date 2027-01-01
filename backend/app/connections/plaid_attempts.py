@@ -12,6 +12,8 @@ from app.connections.models import PlaidAttempt
 from app.core.config import get_settings
 from app.core.security import decrypt_secret, encrypt_secret
 
+LIFETIME = timedelta(minutes=25)
+
 
 async def guard_household(db: AsyncSession, household_id: uuid.UUID, user_id: uuid.UUID):
     mode = get_settings().plaid_mode
@@ -25,17 +27,17 @@ async def guard_household(db: AsyncSession, household_id: uuid.UUID, user_id: uu
 
 async def remember(
     db: AsyncSession, user_id: uuid.UUID, household_id: uuid.UUID,
-    connection_id: uuid.UUID | None, token: str,
+    connection_id: uuid.UUID | None, token: str, *, started_at: datetime,
 ) -> uuid.UUID | None:
     settings = get_settings()
     if not settings.plaid_return_uri():
         return None
-    now = datetime.now(UTC)
-    await db.execute(delete(PlaidAttempt).where(PlaidAttempt.expires_at <= now))
+    await db.execute(delete(PlaidAttempt).where(PlaidAttempt.expires_at <= datetime.now(UTC)))
     attempt = PlaidAttempt(
         id=uuid.uuid4(), household_id=household_id, connection_id=connection_id,
         user_id=user_id, token_encrypted=encrypt_secret(token), environment=settings.plaid_env,
-        expires_at=now + timedelta(minutes=25),
+        # Include the provider request time in the interval reserved by the MFA gate.
+        expires_at=started_at + LIFETIME,
     )
     db.add(attempt)
     return attempt.id

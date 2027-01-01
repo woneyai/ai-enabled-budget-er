@@ -63,7 +63,6 @@ async def _pages(
             "count": 500,
             "options": {
                 "personal_finance_category_version": "v2",
-                "include_original_description": True,
             },
         }
         if cursor:

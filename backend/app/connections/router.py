@@ -1,5 +1,5 @@
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
 
@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import bank_mfa
 from app.auth.security_events import record_security_event
 from app.connections import flinks_sessions, ownership, plaid_attempts, service, statements
 from app.connections import snaptrade as snaptrade_mod
@@ -121,6 +122,19 @@ async def _require_mfa_enabled(
         )
 
 
+async def _require_plaid_mfa(
+    user: User, db: AsyncSession, request: Request, *, starting_link: bool = False,
+) -> None:
+    await _require_mfa_enabled(user, db, request)
+    settings = get_settings()
+    if (settings.public_beta or settings.env not in {"development", "test"}
+            or settings.plaid_mode == "live"):
+        # Leave enough time for a full OAuth round trip without extending
+        # the original proof when the user returns or refreshes the session.
+        reserve = plaid_attempts.LIFETIME if starting_link else timedelta(0)
+        await bank_mfa.require_recent(db, user, request, reserve=reserve)
+
+
 async def _require_owner(db: AsyncSession, user: User, household_id: uuid.UUID) -> None:
     if not await service.user_is_household_owner(db, user.id, household_id):
         raise HTTPException(
@@ -166,7 +180,7 @@ async def resume_plaid_link(
     body: PlaidResumeRequest, user: CurrentUser, db: DbDep, request: Request, response: Response,
 ):
     response.headers["Cache-Control"] = "private, no-store"
-    await _require_mfa_enabled(user, db, request)
+    await _require_plaid_mfa(user, db, request)
     await _require_owner(db, user, body.household_id)
     await plaid_attempts.guard_household(db, body.household_id, user.id)
     if body.connection_id:
@@ -188,7 +202,8 @@ async def create_plaid_link_token(
     body: PlaidLinkTokenRequest, user: CurrentUser, db: DbDep, request: Request, response: Response
 ):
     response.headers["Cache-Control"] = "private, no-store"
-    await _require_mfa_enabled(user, db, request)
+    started_at = datetime.now(UTC)
+    await _require_plaid_mfa(user, db, request, starting_link=True)
     await _require_membership(db, user, body.household_id)
     await _require_owner(db, user, body.household_id)
     from app.core.rate_limit import check_rate_limit
@@ -221,7 +236,7 @@ async def create_plaid_link_token(
     except ProviderError as exc:
         raise HTTPException(503, public_reason(exc)) from None
     attempt_id = await plaid_attempts.remember(
-        db, user.id, body.household_id, body.connection_id, token,
+        db, user.id, body.household_id, body.connection_id, token, started_at=started_at,
     )
     await record_security_event(
         db,
@@ -248,7 +263,7 @@ async def complete_plaid_reauth(
     body: PlaidCompleteRequest | None = None,
 ):
     """After Plaid Link update mode succeeds, pull a fresh snapshot."""
-    await _require_mfa_enabled(user, db, request)
+    await _require_plaid_mfa(user, db, request)
     connection = await service.get_connection_for_user(db, connection_id, user.id)
     if connection is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
@@ -308,7 +323,7 @@ async def _link_plaid(
     *, public_token: str | None = None, link_session_id: str | None = None,
     attempt_id: uuid.UUID | None = None, institution_id: str | None = None,
 ) -> BankConnection:
-    await _require_mfa_enabled(user, db, request)
+    await _require_plaid_mfa(user, db, request)
     await _require_membership(db, user, household_id)
     await _require_owner(db, user, household_id)
     settings = get_settings()
