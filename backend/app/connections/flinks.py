@@ -1,9 +1,9 @@
 """Flinks banking API client (Canadian aggregator, covers banks and fintechs
 like Neo Financial and EQ Bank).
 
-Flow: the Flinks Connect iframe hands the frontend a loginId; we exchange it
-for a requestId via /Authorize, then pull accounts and transactions with
-/GetAccountsDetail (polling /GetAccountsDetailAsync while the job runs).
+Private logins must first be attested by a signed Connect webhook. Exchange
+the approved login for a requestId via /Authorize and retrieve only the
+approved accounts. Toolbox is isolated and never supports DeleteCard.
 """
 
 import asyncio
@@ -13,8 +13,8 @@ import logging
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
-from datetime import date
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -44,12 +44,35 @@ class FlinksLogin:
     login_id: str = field(repr=False)
     job: str | None = field(default=None, repr=False)
     started: int = 0
+    accounts: tuple[str, ...] = field(default=(), repr=False)
+    # Direct refresh can authorize without a challenge. That requestId is
+    # ready for the initial POST, unlike a previously submitted async job.
+    authorized: bool = False
+
+    @property
+    def toolbox(self) -> bool:
+        return self.instance.startswith("https://toolbox-api.private.fin.ag/v3/")
 
     def encode(self) -> str:
-        return "flinks:" + json.dumps([self.instance, self.login_id, self.job, self.started])
+        return "flinks:" + json.dumps([
+            self.instance, self.login_id, self.job, self.started, self.accounts, self.authorized,
+        ])
 
     def clear_job(self) -> "FlinksLogin":
-        return FlinksLogin(self.instance, self.login_id)
+        return replace(self, job=None, started=0, authorized=False)
+
+    @classmethod
+    def unpack(cls, stored: str) -> "FlinksLogin":
+        # Also decode old four-field Toolbox credentials for local disconnect
+        # after a configuration change. Never use the stored URL for networking.
+        if stored.startswith("flinks:"):
+            try:
+                login = cls(*json.loads(stored[7:]))
+                if isinstance(login.instance, str) and str(uuid.UUID(login.login_id)) == login.login_id:
+                    return replace(login, accounts=tuple(login.accounts))
+            except (TypeError, ValueError, AttributeError):
+                pass
+        raise ProviderError("This connection belongs to a different Flinks setup.")
 
 
 class FlinksPending(ProviderError):
@@ -107,22 +130,44 @@ class FlinksProvider:
         self._api_key = settings.flinks_api_key
         self._days = settings.flinks_days_of_transactions
 
-    def bind(self, login_id: str) -> FlinksLogin:
+    @property
+    def instance(self) -> str:
+        return self._base
+
+    def bind(self, login_id: str, accounts: tuple[str, ...] = ()) -> FlinksLogin:
         if not self._iframe:
             raise ProviderError("Flinks is unavailable. Import a statement instead.")
-        return FlinksLogin(self._base, str(uuid.UUID(login_id)))
+        if not self._test and not accounts:
+            raise ProviderError("Confirm your selected accounts with Flinks first.")
+        return FlinksLogin(self._base, str(uuid.UUID(login_id)), accounts=accounts)
 
     def decode(self, stored: str) -> FlinksLogin:
         # Untagged, pre-integration rows have no provable issuing instance.
         # Never send a real bank login to a public test instance or vice versa.
-        if stored.startswith("flinks:") and self._iframe:
-            try:
-                login = FlinksLogin(*json.loads(stored[7:]))
-                if login.instance == self._base and str(uuid.UUID(login.login_id)) == login.login_id:
-                    return login
-            except (TypeError, ValueError, AttributeError):
-                pass
+        login = FlinksLogin.unpack(stored)
+        if self._iframe and login.instance == self._base and (self._test or login.accounts):
+            return login
         raise ProviderError("This connection belongs to a different Flinks setup.")
+
+    async def delete_card(self, login: FlinksLogin) -> None:
+        # Allow revocation when *new* linking is paused. Never delete a public
+        # test login or trust a host/customer supplied in the stored credential.
+        if (login.toolbox or self._test or not login.accounts or login.instance != self._base
+                or not self._api_key or not re.fullmatch(
+                    r"https://[a-z0-9-]+-api\.private\.fin\.ag/v3/[a-f0-9-]{36}/BankingServices", self._base
+                )):
+            raise ProviderError("This connection needs its original private Flinks setup to disconnect.")
+        try:
+            async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
+                response = await client.delete(
+                    f"{self._base}/DeleteCard/{uuid.UUID(login.login_id)}",
+                    headers={"x-api-key": self._api_key, "Content-Type": "application/json"},
+                )
+                if response.status_code == 200 and response.json().get("StatusCode") == 200:
+                    return
+        except (httpx.HTTPError, ValueError, AttributeError):
+            pass
+        raise ProviderError("Flinks hasn’t confirmed the disconnect. Please try again later.")
 
     async def _call(self, client: httpx.AsyncClient, path: str, *, token=None, body=None, poll=False):
         if not self._iframe:
@@ -175,30 +220,49 @@ class FlinksProvider:
             raise ProviderError("Flinks could not authorize this account.")
         return status, request_id
 
-    async def portal(self, login_id: str | None = None) -> str | None:
+    async def portal(
+        self, login: FlinksLogin | None = None, *, tag: str | None = None,
+    ) -> str | FlinksLogin:
         async with httpx.AsyncClient(timeout=25, trust_env=False) as client:
             params = {"closeEnable": "true", "jsRedirect": "true"}
             if self._test:
                 params["demo"] = "true"
-            if login_id:
-                status, request_id = await self._authorize(client, login_id, reconnect=True)
+            else:
+                if not ((login and login.accounts) or (not login and tag)):
+                    raise ProviderError("Open a new Flinks session to continue.")
+                params.update(
+                    consentEnable="true", accountSelectorEnable="true", accountSelectorMultiple="true",
+                    showAllAccounts="true", fetchAllAccounts="false", scheduleRefresh="false",
+                    daysOfTransactions=self._days, withTransactions="true", detailsAndStatementEnable="false",
+                )
+                if tag:
+                    params["tag"] = tag
+                if login:
+                    params["resumeSelectedAccounts"] = ",".join(login.accounts)
+            if login:
+                status, request_id = await self._authorize(client, login.login_id, reconnect=True)
                 if status == 200:
-                    return None
+                    return replace(login, job=request_id, started=int(time.time()), authorized=True)
                 params["requestId"] = request_id
             params["authorizeToken"] = await self._token(client)
             return f"{self._iframe}?{urlencode(params)}"
 
     async def fetch_snapshot(self, stored: str) -> ProviderSnapshot:
         login = self.decode(stored)
-        polling = bool(login.job and 0 <= time.time() - login.started < _PENDING_LIFETIME)
+        age = time.time() - login.started
+        polling = bool(login.job and not login.authorized and 0 <= age < _PENDING_LIFETIME)
         try:
             async with asyncio.timeout(70), httpx.AsyncClient(timeout=22, trust_env=False) as client:
                 if polling:
                     status, payload = 202, {}
                 else:
-                    status, request_id = await self._authorize(client, login.login_id)
-                    if status == 203:
-                        raise ProviderError("Reconnect with Flinks.", code="FLINKS_LOGIN_REQUIRED")
+                    if login.authorized and login.job and 0 <= age < 8 * 60:
+                        request_id = login.job
+                    else:
+                        status, request_id = await self._authorize(client, login.login_id)
+                        if status == 203:
+                            raise ProviderError("Reconnect with Flinks.", code="FLINKS_LOGIN_REQUIRED")
+                    login = replace(login, job=request_id, started=int(time.time()), authorized=False)
                     status, payload = await self._call(
                         client, "/GetAccountsDetail", body={
                             "RequestId": request_id,
@@ -206,9 +270,9 @@ class FlinksProvider:
                             "WithKYC": False,
                             "WithTransactions": True,
                             "DaysOfTransactions": self._days,
+                            **({"AccountsFilter": list(login.accounts)} if login.accounts else {}),
                         },
                     )
-                    login = FlinksLogin(login.instance, login.login_id, request_id, int(time.time()))
                 for attempt in range(_MAX_POLLS):
                     if status != 202:
                         break
@@ -225,6 +289,18 @@ class FlinksProvider:
             raise FlinksPending(login)
         if status != 200:
             raise ProviderError("Reconnect your bank with Flinks.", code="FLINKS_LOGIN_REQUIRED")
+        if not self._test:
+            # Require the echoed authorization and exact signed selection on
+            # every pull, including resumed async jobs, before parsing any data.
+            try:
+                returned = tuple(sorted(str(uuid.UUID(a["Id"])) for a in payload["Accounts"]))
+                matches = (str(uuid.UUID(payload["Login"]["Id"])) == login.login_id
+                           and payload["RequestId"] == login.job and returned == login.accounts)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                matches = False
+            if not matches:
+                raise ProviderError("Flinks couldn’t confirm the selected accounts. Reconnect your bank.",
+                                    code="FLINKS_LOGIN_REQUIRED")
         snapshot = _parse_snapshot(login.job or "", payload)
         if not snapshot.accounts:
             raise ProviderError("Flinks returned no accounts. Try syncing again.")
@@ -292,8 +368,18 @@ def _parse_snapshot(request_id: str, payload: dict[str, Any]) -> ProviderSnapsho
                 transactions=transactions,
             )
         )
+    as_of = None
+    raw_login = payload.get("Login")
+    if isinstance(raw_login, dict) and isinstance(raw_login.get("LastRefresh"), str):
+        try:
+            observed = datetime.fromisoformat(raw_login["LastRefresh"])
+            if observed.tzinfo is not None and observed <= datetime.now(UTC):
+                as_of = observed.astimezone(UTC)
+        except (ValueError, OverflowError):
+            pass
     return ProviderSnapshot(
         request_id=request_id,
         institution_name=str(payload.get("Institution") or payload.get("InstitutionName") or "")[:120] or None,
         accounts=accounts,
+        as_of=as_of,
     )

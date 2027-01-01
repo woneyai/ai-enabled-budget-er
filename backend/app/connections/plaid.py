@@ -119,6 +119,8 @@ class PlaidProvider:
             "client_name": "Woney", "language": "en", "country_codes": _countries(),
             "user": {"client_user_id": client_user_id},
         }
+        if redirect := settings.plaid_return_uri():
+            body["redirect_uri"] = redirect
         if access_token:
             body["access_token"] = access_token
         else:
@@ -177,7 +179,10 @@ class PlaidProvider:
 
     async def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         settings = get_settings()
-        if not settings.plaid_configured:
+        # Pausing enrollment must not strand a subscription. Revocation still
+        # requires the same server credentials and environment-bound Item.
+        revoke = path == "/item/remove" and settings.plaid_client_id and settings.plaid_secret
+        if not settings.plaid_configured and not revoke:
             raise ProviderError("Plaid is unavailable.", code="INVALID_CONFIGURATION")
         url = f"{_host(settings.plaid_env)}{path}"
         headers = {

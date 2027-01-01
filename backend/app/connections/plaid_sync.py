@@ -25,13 +25,15 @@ class PlaidDelta:
     institution_id: str | None
 
 
-def access_token_for(connection: BankConnection) -> str:
+def access_token_for(connection: BankConnection, *, revoke: bool = False) -> str:
     """Enforce the Item's environment before making any provider request."""
     settings = get_settings()
     env = settings.plaid_env.strip().lower()
     if connection.provider != "plaid" or connection.status == "disconnected":
         raise ProviderError("This bank is disconnected.")
-    if not settings.plaid_configured or (connection.plaid_env and connection.plaid_env != env):
+    if (not settings.plaid_configured and not revoke) or env not in {"sandbox", "production"} or (
+        connection.plaid_env and connection.plaid_env != env
+    ):
         raise ProviderError("This bank is unavailable in the current Plaid environment.")
     token = decrypt_secret(connection.login_id_encrypted).removeprefix("plaid:")
     # Pre-migration rows have no environment. Only route a legacy token when

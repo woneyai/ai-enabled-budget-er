@@ -85,10 +85,14 @@ async def create_connection(
     plaid_item_id: str | None = None,
     plaid_env: str | None = None,
     plaid_institution_id: str | None = None,
+    bank_mode: str | None = None,
+    linked_by_user_id: uuid.UUID | None = None,
 ) -> BankConnection:
     connection = BankConnection(
         household_id=household_id,
         provider=provider,
+        bank_mode=bank_mode,
+        linked_by_user_id=linked_by_user_id,
         login_id_encrypted=encrypt_secret(login_id),
         institution_name=institution_name,
         plaid_item_id=plaid_item_id,
@@ -105,7 +109,7 @@ async def create_connection(
 
 
 async def link_flinks(
-    db: AsyncSession, household_id: uuid.UUID, login: FlinksLogin, *, toolbox: bool,
+    db: AsyncSession, household_id: uuid.UUID, login: FlinksLogin, *, toolbox: bool, user_id: uuid.UUID,
 ) -> BankConnection | None:
     """Serialize the short check/insert, never the upstream call, per household."""
     await db.scalar(select(Household.id).where(Household.id == household_id).with_for_update())
@@ -129,6 +133,7 @@ async def link_flinks(
     return await create_connection(
         db, household_id, login.encode(), provider="flinks",
         institution_name="Flinks Capital" if toolbox else None,
+        bank_mode="test" if toolbox else "live", linked_by_user_id=user_id,
     )
 
 
@@ -154,12 +159,45 @@ async def disconnect_bank(
     return connection
 
 
+def sync_allowed(connection: BankConnection, user_id: uuid.UUID | None = None) -> bool:
+    """Use the original grant for manual, scheduled and webhook-driven pulls."""
+    settings = get_settings()
+    if connection.provider == "demo":
+        return True
+    if connection.provider not in {"flinks", "plaid"}:
+        return not settings.public_beta
+    mode = settings.plaid_mode if connection.provider == "plaid" else settings.flinks_mode
+    if mode == "live" or connection.bank_mode == "live":
+        return bool(
+            mode == connection.bank_mode == "live"
+            and connection.linked_by_user_id
+            and (user_id is None or connection.linked_by_user_id == user_id)
+            and (connection.provider != "plaid" or connection.plaid_env == "production")
+        )
+    if connection.provider == "plaid" and connection.plaid_env == "production":
+        return False
+    if settings.public_beta:
+        return mode == "test" and (
+            connection.bank_mode == "test"
+            or (connection.provider == "plaid" and connection.plaid_env == "sandbox")
+        )
+    return True
+
+
 async def sync_connection(
     db: AsyncSession, connection: BankConnection, provider: BankProvider | PlaidProvider,
     *, plaid_warning_iat: int | None = None,
 ) -> BankConnection:
-    if get_settings().public_beta and connection.provider != "demo":
+    if not sync_allowed(connection):
         raise ProviderError("Bank synchronization is paused in the private beta.")
+    if connection.bank_mode == "live":
+        from app.connections.ownership import require_personal_household
+        from fastapi import HTTPException
+
+        try:
+            await require_personal_household(db, connection.household_id, connection.linked_by_user_id)
+        except HTTPException:
+            raise ProviderError("Reconnect in your personal household.") from None
     is_plaid = connection.provider == "plaid"
     is_flinks = connection.provider == "flinks"
     if is_plaid or is_flinks:
@@ -186,7 +224,12 @@ async def sync_connection(
         else:
             stored = decrypt_secret(connection.login_id_encrypted)
             if is_flinks and stored.startswith("flinks:"):
+                from app.connections import flinks_sessions
+
                 flinks_login = FlinksProvider().decode(stored)
+                await flinks_sessions.require_link(db, connection.household_id, flinks_login)
+            elif is_flinks and connection.bank_mode == "live":
+                raise ProviderError("Reconnect with Flinks to verify access.")
             snapshot = await provider.fetch_snapshot(stored)
         # If account writes or enrichment fail, discard the entire batch
         # without expiring the other connections awaiting sync in this session.
@@ -226,7 +269,9 @@ async def sync_connection(
         connection.login_id_encrypted = encrypt_secret(flinks_login.clear_job().encode())
     connection.institution_name = snapshot.institution_name
     connection.status = delta.status if delta else "active"
-    connection.last_synced_at = datetime.now(UTC)
+    connection.last_synced_at = (
+        snapshot.as_of if is_flinks and connection.bank_mode == "live" else datetime.now(UTC)
+    )
     await db.commit()
     await db.refresh(connection)
     return connection
@@ -490,7 +535,7 @@ async def sync_user_connections(
     ok = fail = skipped = 0
     reauth_required: list[dict] = []
     for connection in connections:
-        if get_settings().public_beta and connection.provider != "demo":
+        if not sync_allowed(connection, user_id):
             skipped += 1
             continue
         if connection.provider == "csv" or connection.status == "disconnected":

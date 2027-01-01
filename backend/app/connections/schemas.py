@@ -9,6 +9,8 @@ class ConnectionCreateRequest(BaseModel):
     household_id: uuid.UUID
     # Flinks loginId or demo-seed:… token (legacy / QA path).
     login_id: str = Field(min_length=8, max_length=128, repr=False)
+    flinks_portal_id: uuid.UUID | None = Field(default=None, repr=False)
+    flinks_account_ids: list[uuid.UUID] | None = Field(default=None, min_length=1, max_length=100, repr=False)
 
 
 class PlaidLinkTokenRequest(BaseModel):
@@ -18,7 +20,8 @@ class PlaidLinkTokenRequest(BaseModel):
 
 
 class PlaidLinkTokenResponse(BaseModel):
-    link_token: str
+    link_token: str = Field(repr=False)
+    attempt_id: uuid.UUID | None = None
     update_mode: bool = False
 
 
@@ -29,6 +32,7 @@ class FlinksPortalRequest(BaseModel):
 
 class FlinksPortalResponse(BaseModel):
     portal_url: str | None = Field(repr=False)
+    portal_id: uuid.UUID | None = Field(default=None, repr=False)
 
 
 class PlaidSandboxRequest(BaseModel):
@@ -37,7 +41,17 @@ class PlaidSandboxRequest(BaseModel):
     household_id: uuid.UUID
 
 
+class PlaidResumeRequest(PlaidLinkTokenRequest):
+    attempt_id: uuid.UUID
+
+
+class PlaidCompleteRequest(BaseModel):
+    attempt_id: uuid.UUID | None = None
+
+
 class PlaidExchangeRequest(PlaidSandboxRequest):
+    attempt_id: uuid.UUID | None = None
+    institution_id: str | None = Field(default=None, max_length=128)
     public_token: str = Field(min_length=10, max_length=256, repr=False)
     link_session_id: str | None = Field(default=None, max_length=128, repr=False)
 
@@ -48,6 +62,7 @@ class ConnectionResponse(BaseModel):
     id: uuid.UUID
     household_id: uuid.UUID
     provider: str
+    bank_mode: str | None = None
     institution_name: str | None
     status: str
     last_synced_at: datetime | None

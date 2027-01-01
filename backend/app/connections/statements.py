@@ -31,7 +31,7 @@ from app.connections.statement_upload import Upload
 from app.core.config import get_settings
 from app.core.security import decrypt_field, encrypt_secret
 from app.enrichment.service import enrich_transactions
-from app.households.models import Household
+from app.connections.ownership import require_sample_household
 
 
 class Row(BaseModel):
@@ -187,7 +187,7 @@ async def review(db: AsyncSession, user_id: uuid.UUID, upload: Upload, *, lock: 
         raise HTTPException(400, "Review the statement dates, currencies and amounts.") from None
     if lock:
         # Serialize confirmations for a household, then recompute duplicate state.
-        await db.scalar(select(Household.id).where(Household.id == opts.household_id).with_for_update())
+        await require_sample_household(db, opts.household_id)
     account_key = (
         "statement-"
         + _digest(

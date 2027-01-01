@@ -7,6 +7,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.connections import flinks_model as _flinks_model  # noqa: F401
 from app.core.database import Base
 from app.users.models import utcnow
 
@@ -28,6 +29,10 @@ class BankConnection(Base):
         Uuid, ForeignKey("households.id", ondelete="CASCADE"), index=True
     )
     provider: Mapped[str] = mapped_column(String(20), default="flinks")
+    bank_mode: Mapped[str | None] = mapped_column(String(8))
+    linked_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
     # Aggregator credential reference (Flinks/Plaid/SnapTrade), encrypted at rest.
     login_id_encrypted: Mapped[str] = mapped_column(Text)
     institution_name: Mapped[str | None] = mapped_column(String(120), default=None)
@@ -41,6 +46,21 @@ class BankConnection(Base):
         DateTime(timezone=True), default=None
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlaidAttempt(Base):
+    """Short-lived, authenticated OAuth continuation. No provider tokens in browser storage."""
+    __tablename__ = "plaid_attempts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"))
+    household_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("households.id", ondelete="CASCADE"))
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("bank_connections.id", ondelete="CASCADE")
+    )
+    environment: Mapped[str] = mapped_column(String(16))
+    token_encrypted: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class Account(Base):
