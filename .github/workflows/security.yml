@@ -1,0 +1,42 @@
+name: Security monitoring
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "27 14 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  baseline:
+    # Public repository and standard hosted runners only. No deployment credentials.
+    if: github.repository == 'woneyai/ai-enabled-budget-er' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install monitoring tools in a disposable environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/python" -m pip install --only-binary=:all: PyYAML==6.0.3 pip-audit==2.10.1
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+      - name: Test monitoring with local fixtures
+        run: python -m unittest discover -s scripts -p test_security_baseline.py
+      - name: Check application safeguards and cloud configuration
+        run: python scripts/security_baseline.py
+      - name: Review Python and npm dependency advisories
+        if: ${{ !cancelled() }}
+        run: python scripts/security_baseline.py dependencies ${{ github.event_name == 'schedule' && '--fail-on-advisory' || '' }}
+      - name: Verify the published private beta settings
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        run: python scripts/security_baseline.py health
