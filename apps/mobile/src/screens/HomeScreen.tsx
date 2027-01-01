@@ -149,7 +149,7 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
           </View>
         ) : (
           <View style={{ gap: 15, marginTop: 8 }}>
-            <Text style={ui.detail}>Link a bank or brokerage, or preview a PDF or CSV statement.</Text>
+            <Text style={ui.detail}>See available connections and statement options for your household.</Text>
             <Action label="Connect an account" onPress={onOpenConnect} />
           </View>
         )}

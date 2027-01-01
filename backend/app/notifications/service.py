@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connections.models import BankConnection
 from app.connections.provider import BankProvider
-from app.connections.service import sync_connection
+from app.connections.service import sync_allowed, sync_connection
 from app.households.models import HouseholdMember
 from app.notifications.models import Notification
 
@@ -59,7 +59,7 @@ async def sync_all_connections(
     ok = fail = 0
     for connection_id in ids.all():
         connection = await db.get(BankConnection, connection_id)
-        if connection is None:
+        if connection is None or not sync_allowed(connection):
             continue
         try:
             await sync_connection(db, connection, provider)

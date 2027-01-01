@@ -80,6 +80,8 @@ class ProviderSnapshot:
     request_id: str
     institution_name: str | None
     accounts: list[ProviderAccount]
+    # Source observation time, when supplied unambiguously by a cached provider.
+    as_of: datetime | None = None
 
 
 class BankProvider(Protocol):

@@ -72,6 +72,7 @@ export function isMfaChallenge(r: LoginResponse): r is MfaChallengeResponse {
 }
 
 export interface ConnectionResponse {
+  bank_mode?: "test" | "live" | null;
   id: string;
   household_id: string;
   provider: string;
@@ -403,6 +404,7 @@ export interface AISettings {
 }
 export type BankMode = "live" | "test" | "disabled";
 export interface BankStatus {
+  bank_linking_enabled?: boolean;
   private_beta?: boolean;
   statements_enabled?: boolean;
   plaid_mode: BankMode;

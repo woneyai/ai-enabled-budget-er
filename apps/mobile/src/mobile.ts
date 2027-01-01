@@ -1,4 +1,4 @@
-import type { BudgetDetailResponse, WoneyClient } from "@woney/api-client";
+import type { BudgetDetailResponse, ConnectionResponse, WoneyClient } from "@woney/api-client";
 
 /** Split labels explain a target. Spending is only known for the whole category. */
 export function monthlyTargets(budget: BudgetDetailResponse | null | undefined, names: Record<string, string>) {
@@ -63,6 +63,29 @@ export function connectUrl(tab: ConnectTab, value?: string) {
 
 export function canManageBank(bank: {provider: string; status: string}) {
   return (bank.provider === "plaid" || bank.provider === "flinks") && bank.status !== "disconnected";
+}
+
+type BankSnapshot = Pick<ConnectionResponse, "id" | "provider" | "status">;
+export type BankVisit = {
+  method: ConnectTab | "manage";
+  before: BankSnapshot[];
+};
+
+/** A browser returning to the foreground is not proof the user connected anything. */
+export function bankVisitResult({ method, before }: BankVisit, after: BankSnapshot[]) {
+  const provider = method === "brokerages" ? "snaptrade" : method;
+  const changed = after.filter(row =>
+    (provider === "manage" ? ["plaid", "flinks"].includes(row.provider) : row.provider === provider)
+    && !before.some(old => old.id === row.id && old.provider === row.provider && old.status === row.status));
+  if (changed.some(row => row.status === "active")) {
+    return { active: true, message: "A connection is now active. Review your accounts." };
+  }
+  if (changed.some(row => row.status === "pending")) {
+    return { active: false, message: "Your connection is pending. Check again in a few minutes." };
+  }
+  return { active: false, message: changed.length
+    ? "Connection status changed. Review your linked accounts below."
+    : "No change in connection status. If you finished linking, check again in a moment." };
 }
 
 export function manageBanksUrl(value?: string) {

@@ -1,66 +1,37 @@
-# Woney and Plaid Build Kit
+# Woney · Canadian bank connections
 
-## Goal
+**Release posture, January 1, 2027.** Keep new links, registration and genuine statement uploads off in the private beta. This release prepares read-only accounts, reported balances and transactions. No transfers, credit decisions, paid add-ons or provider upgrades. Treat provider approval, an agreed spending limit and a supervised verification as separate release decisions. See [Flinks private instance setup](docs/flinks-live.md) for Flinks.
 
-Rebuild the Plaid integration, deploy it, and connect one Canadian test bank in Sandbox. Verify what the household sees, including a second refresh.
+## Operator checklist
 
-## Scope
+The Plaid Build Kit dashboard read for the existing test team lists Sandbox, limited production, production, Canadian Transactions and a trial. These are product entitlements. They do not establish an approved Woney public launch, an unlimited trial or a price. Confirm company ownership before using a personal development team's access for Woney.
 
-- Transactions supports ongoing account history and spending analysis. Request 365 days on initial linking, subject to the institution's available history. Keep Woney's existing merchant, categorization and correction rules.
-- The hosted Next.js Connect page uses React Plaid Link. The mobile app opens that page. FastAPI owns the Plaid API calls and PostgreSQL owns each Item's sync state.
-- Sandbox only for this release. The fixed Canadian fixture uses Tartan-Dominion Bank of Canada (ins_43). No account numbers, money movement, paid add-ons, real statements or real bank logins are required.
+| State | Task and destination | Reason |
+| --- | --- | --- |
+| verified | [Dashboard](https://dashboard.plaid.com/) lists Canadian Transactions and Sandbox for the previously selected test team | Matches the read-only product scope |
+| needs_human | In [Dashboard](https://dashboard.plaid.com/) → API → Allowed redirect URIs, register exactly `https://woneyai.vercel.app/connect/plaid/return` for the approved Woney client and environment | This address was absent. It supports initial and update-mode bank OAuth where required. It is independent of Google sign-in. |
+| cannot_verify | In [Dashboard](https://dashboard.plaid.com/), confirm the Woney company profile, required security reviews, institution access, production permission, billing terms, existing Items and a spending limit | Product metadata alone does not prove approval or a zero-dollar public allowance |
+| needs_human | After approval, install the matching credentials from [Dashboard](https://dashboard.plaid.com/) in the API secret store and run a restricted test on that client | The live deployment has enrollment paused. No new Plaid-hosted Sandbox verification has been claimed for this revision |
+| not_applicable | [Dashboard](https://dashboard.plaid.com/) global webhook subscriptions | This integration sets a per-Item callback at creation |
+| not_applicable | [Dashboard](https://dashboard.plaid.com/) Android package or iOS native Link setup | Expo Go opens Woney's HTTPS web flow in the system browser. No embedded WebView or native Plaid SDK is used |
 
-## Human tasks
+[Trial limits](https://plaid.com/docs/account/billing/) apply to Items, not people. The documented trial permits ten production Items on eligible plans. Removal does not replenish that limit. A paid upgrade can start recurring billing on eligible existing Items. Do not upgrade as part of deployment.
 
-| Task | Reason | Where | State |
-| --- | --- | --- | --- |
-| Confirm the Sandbox team and Transactions | Identify the intended environment | [Plaid Dashboard](https://dashboard.plaid.com/) | verified via the user and Build Kit |
-| Set the Sandbox pair and CA on the API | Enable authenticated requests | [Render](https://dashboard.render.com/) | verified on the approved API through a successful Sandbox Link, exchange and Canadian account import |
-| Register an OAuth return address | Required for OAuth institutions | [Plaid Dashboard](https://dashboard.plaid.com/) | not_applicable for the selected non-OAuth test institution |
-| Register a global webhook | Transaction updates use the per-Item URL sent at creation | [Plaid Dashboard](https://dashboard.plaid.com/) | not_applicable |
+## Configure only after approval
 
-## Implementation checklist
+1. Apply migrations through `0027_bank_consent`. Keep a stable database encryption key. Keep both `WONEY_PLAID_ROLLOUT` and `WONEY_FLINKS_ROLLOUT` disabled on public infrastructure. Do not change the registration or statement flags.
+2. Verify the client in the Dashboard. Use a separate restricted staging deployment for tests. The server alone receives `WONEY_PLAID_CLIENT_ID`, `WONEY_PLAID_SECRET` and `WONEY_PLAID_ENV`. Set the environment to `sandbox` with `WONEY_PLAID_ROLLOUT=test` for simulation. Never copy a production credential to a preview build.
+3. Use `WONEY_PLAID_COUNTRY_CODES=CA` and `WONEY_PLAID_PRODUCTS=transactions`. The default history request is 365 days. The bank may supply less. Cached balances can be delayed. No real-time Balance product is purchased.
+4. For OAuth, the public app origin must appear in `WONEY_CORS_ORIGINS`. Use that exact HTTPS origin for `WONEY_PUBLIC_APP_URL` and append `/connect/plaid/return` for `WONEY_PLAID_REDIRECT_URI`. Register the matching staging or production URI separately. Use no query or fragment. Configure `WONEY_PLAID_WEBHOOK_URL` as the HTTPS API origin followed by `/v1/connections/plaid/webhook`. Render's external URL provides the default.
+5. Only with explicit authorization, use matching production credentials, `WONEY_PLAID_ENV=production` and `WONEY_PLAID_ROLLOUT=live` on a restricted deployment. That switch permits all eligible signed-in owners there. It does not impose a quota or enable registration. Keep access closed until costs, capacity, retention, recovery, institutional consent, callback latency and real-device QA are resolved.
 
-- [x] Require MFA and household ownership for Link creation, exchange, reconnect, Sandbox setup and disconnect.
-- [x] Keep credentials and the per-Item encrypted cursor on the server. Bind Items to an environment. Allow one connected Item per household, environment and institution.
-- [x] Fetch all pages with /transactions/sync, retry a mutated set from the committed cursor, and apply posted additions, changes and removals atomically.
-- [x] Verify signed webhooks on the original request bytes. Schedule a refresh only for an existing Item in the same environment. Serialize refreshes on the bank row.
-- [x] Show incomplete history and repair options. Remove the upstream Item on disconnect, retain previous activity and exclude stale balances.
+## Verification and recovery
 
-## Acceptance
-
-Round 1 passed the Build Kit structural checklist on December 23, 2026. The checklist evaluates the submitted evidence. The independent checks included a populated PostgreSQL upgrade, local HTTP lifecycles for two different households and browser recovery tests. The live Sandbox connection used regular Link on Woney with Tartan-Dominion. Render confirmed the exchange returned HTTP 201 and two verified webhook requests returned HTTP 204. Account showed the bank as active.
-
-The initial deployment reported a configured provider even though Plaid rejected the Sandbox credential pair. Reapplying the existing pair on the API fixed authentication. A configured health flag alone does not validate credentials. If this happens again, compare the environment and team through the provider dashboards without logging secrets.
-
-For mobile, use Connect to launch the same hosted flow. Manage linked banks opens the account page. The iOS and Android bundles were built and checked locally. A physical device remains a separate test.
-
-## Maintenance
-
-Use Plaid MCP Build Kit guidance before changing the integration. Rerun its acceptance checklist on the exact release. Keep the workflow reference and operator evidence outside source control. Never include credentials or financial payloads in diagnostics. Webhook work runs in the API process. After a restart, use Sync to resume an interrupted refresh from the last committed cursor.
-
-## How to test
-
-### Sandbox Link
-
-1. Run the API after applying Alembic migrations and deploy the web app against that API. Set WONEY_PLAID_ENV=sandbox, WONEY_PLAID_COUNTRY_CODES=CA and WONEY_PLAID_PRODUCTS=transactions. Use server-only Sandbox credentials. Render supplies the callback origin. For another host set WONEY_PLAID_WEBHOOK_URL to the public HTTPS endpoint ending in /v1/connections/plaid/webhook.
-2. Sign into an MFA-enabled test household as owner. Open Connect and verify Test mode. Open Plaid Link and select Tartan-Dominion. Use the [official synthetic user](https://plaid.com/docs/sandbox/test-credentials/) only.
-3. Alternatively select Add test bank once for an unlinked test household. This uses Plaid's Sandbox public token endpoint and the same exchange and sync code. Do not run both routes to create two copies of one bank.
-
-### History and repair
-
-1. Check Account for the institution. During import wait for the signed notification, then reopen Account or use Sync. Check the account's currency, transactions and spending in Activity and Insights.
-2. Refresh twice. Posted rows should appear once. Reconnect repairs the existing Item when permissions expire.
-3. In a disposable test household, confirm disconnect. The bank should stop syncing and old activity should remain. For the requested live test, leave the bank connected.
-
-### Local regression checks
-
-Run the backend tests against disposable storage with no external credentials. Run the browser suite including e2e/plaid.spec.ts against an isolated build. The synthetic cases include a CAD 19.95 cafe purchase and a CAD 850.50 payroll deposit in different households. Confirm the purchase is negative and the deposit positive.
-
-## Decisions made
-
-The owner requested Canadian Sandbox testing and retaining the temporary database. This implementation uses a hosted Link flow, a server-restricted sample shortcut and a one-bank-per-institution guard. The restriction avoids accidental duplicate imports but also prevents adding a second login to the same institution while the first link is active.
-
-## Open questions
-
-No production bank test is planned. A durable store, tested recovery and a separate production readiness review are needed before using real financial data.
+- An owner with MFA chooses or creates a sole-member personal household in Account, selects Plaid in Add an activity and reviews consent. Test and imported histories must stay in a different household. A live household remains private after disconnect.
+- In staging Sandbox, use [synthetic credentials](https://plaid.com/docs/sandbox/test-credentials/) with a supported Canadian test bank. Test a second household with different spending, a supported OAuth test institution and update mode. The Tartan-Dominion shortcut tests exchange and ingestion without exercising Link. The older December 23 Sandbox result predates this revision.
+- Check the same tab returns with the original Link token. Woney stores encrypted continuation data on the server with a 25-minute expiry and removes expired attempts during subsequent issuance. The tab stores references only. An update must repair the existing Item. An expired or wrong-person callback must fail.
+- Check a purchase reduces spending cash flow and a payroll deposit increases it. Repeated sync must not duplicate either. Verify modified, removed, pending and delayed history, cursor mutation retries, invalid signatures, replay and withdrawal. If data is pending, use Account to refresh or reconnect.
+- Webhooks verify the signed body before processing and acknowledge before pulling updates. Work and replay suppression are in-process. After a restart, Refresh resumes from the saved cursor. Check cold-start delivery and provide durable retries before scaling public traffic.
+- From Expo Go, verify browser sign-in with the same account and selected household, consent, cancellation, return to app, restart and disconnect on physical iOS and Android devices. A different account must not be able to act on the mobile destination.
+- To pause access, disable the affected rollout and redeploy. Preserve its original endpoint, environment, encryption key and credentials for removal. Confirm health reports the intended mode, new requests are blocked, and existing authorizations can still be revoked. Pausing alone does not stop provider billing. Disconnect removes upstream access and excludes balances while retaining imported history. Do not drop database tables to roll back the UI.
+- Before public registration, verify email delivery, account recovery, data handling and provider cost controls separately. Never log credentials, webhook payloads or financial records.

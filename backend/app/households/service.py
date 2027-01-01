@@ -3,6 +3,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.connections.ownership import has_personal_bank_history
 from app.households.models import Household, HouseholdMember
 from app.users.models import User
 
@@ -62,15 +63,23 @@ async def invite_member(
     db: AsyncSession, household_id: uuid.UUID, owner_id: uuid.UUID, email: str
 ) -> HouseholdMember:
     """Add an existing user by email. Owner-only."""
-    membership = await db.execute(
-        select(HouseholdMember).where(
+    # Same lock as bank creation. Only the owner may acquire it via an invite.
+    membership = await db.scalar(
+        select(Household.id)
+        .join(HouseholdMember, HouseholdMember.household_id == Household.id)
+        .where(
             HouseholdMember.household_id == household_id,
             HouseholdMember.user_id == owner_id,
             HouseholdMember.role == "owner",
         )
+        .with_for_update(of=Household)
     )
-    if membership.scalar_one_or_none() is None:
+    if membership is None:
         raise PermissionError("owner required")
+    if await has_personal_bank_history(db, household_id):
+        raise ValueError(
+            "This household contains private bank history. Create a separate household to share."
+        )
 
     invitee = (
         await db.execute(select(User).where(User.email == email.lower()))

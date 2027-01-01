@@ -6,10 +6,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
+import { canLinkBank, type BankStatus } from "@woney/api-client";
 import type {
   CategoryResponse,
   ConnectionResponse,
   DeleteRequestResponse,
+  HouseholdResponse,
   UserResponse,
 } from "@woney/api-client";
 import { BankLogo } from "@/components/BankLogo";
@@ -18,6 +20,10 @@ import { FadeIn } from "@/components/MotionEnter";
 import { AccountSkeleton } from "@/components/Skeleton";
 import { CategoryIcon, AppShell } from "@/components/ui";
 import { api } from "@/lib/api";
+import { mobileBankTarget, rememberConnection } from "@/lib/afterSignIn";
+import { mobileDestination, wrongBankTarget } from "@/lib/bankTarget";
+import { BankDestination } from "@/components/BankDestination";
+import { HouseholdPicker } from "./HouseholdPicker";
 import { promptBankReauth } from "@/lib/bankSync";
 import {
   getApiDetail,
@@ -44,14 +50,27 @@ function formatSynced(iso: string | null | undefined) {
 
 type DeleteStep = "idle" | "confirm";
 
+function canRefresh(status: BankStatus | null, connection: ConnectionResponse) {
+  const provider = connection.provider;
+  if (provider !== "plaid" && provider !== "flinks") return !!status && !status.private_beta;
+  const mode = provider === "plaid" ? status?.plaid_mode : status?.flinks_mode;
+  return canLinkBank(status, provider) && (!connection.bank_mode || connection.bank_mode === mode);
+}
+
+function liveFlinks(c: ConnectionResponse) {
+  return c.provider === "flinks" && c.bank_mode === "live";
+}
+
 export default function AccountPage() {
   const router = useRouter();
   const reduceMotion = useReducedMotion();
   const [loadError, setLoadError] = useState("");
   const [user, setUser] = useState<UserResponse | null>(null);
   const [householdId, setHouseholdId] = useState<string | null>(null);
+  const [choices, setChoices] = useState<HouseholdResponse[]>([]);
+  const [destination, setDestination] = useState<HouseholdResponse>();
   const [displayName, setDisplayName] = useState("");
-  const [linksPaused, setLinksPaused] = useState(true);
+  const [bankStatus, setBankStatus] = useState<BankStatus | null>(null);
   const [connections, setConnections] = useState<ConnectionResponse[]>([]);
   const [bankLoad, setBankLoad] = useState<"loading" | "ready" | "failed">("loading");
   const [disconnectId, setDisconnectId] = useState<string | null>(null);
@@ -79,9 +98,21 @@ export default function AccountPage() {
 
   const load = useCallback(async () => {
     const [me, households] = await Promise.all([api.me(), api.listHouseholds()]);
+    const hid = households[0]?.id ?? null;
+    const mobile = await mobileDestination(households);
+    if (mobile === null) {
+      setUser(null);
+      setConnections([]);
+      setLoadError(wrongBankTarget);
+      return;
+    }
+    if (mobile && mobile.id !== hid) {
+      setDestination(mobile);
+      return;
+    }
+    setChoices(households);
     setUser(me);
     setDisplayName(me.display_name);
-    const hid = households[0]?.id ?? null;
     setHouseholdId(hid);
     if (!hid) {
       setConnections([]);
@@ -91,11 +122,12 @@ export default function AccountPage() {
 
     try {
       const [items, status] = await Promise.all([api.listConnections(hid), api.getBankStatus().catch(() => null)]);
-      setLinksPaused(!status || !!status.private_beta);
+      setBankStatus(status);
       setConnections(items);
       setBankLoad("ready");
     } catch (err) {
       if (isUnauthorized(err)) throw err;
+      setBankStatus(null);
       setBankLoad("failed");
     }
     try {
@@ -121,7 +153,10 @@ export default function AccountPage() {
     setLoadError("");
     try { await load(); }
     catch (err) {
-      if (isUnauthorized(err)) router.replace("/login");
+      if (isUnauthorized(err)) {
+        if (mobileBankTarget() !== null || window.location.hash === "#connections") rememberConnection("manage");
+        router.replace("/login");
+      }
       else setLoadError(userFacingError(err, "We couldn’t load your account."));
     }
   }, [load, router]);
@@ -156,8 +191,8 @@ export default function AccountPage() {
   }
 
   useEffect(() => {
-    const target = window.location.hash.slice(1);
-    if (bankLoad !== "loading" && ["connections", "security"].includes(target)) {
+    const target = mobileBankTarget() !== null ? "connections" : window.location.hash.slice(1);
+    if (bankLoad !== "loading" && ["connections", "security", "households"].includes(target)) {
       document.getElementById(target)?.scrollIntoView({ block: "start" });
     }
   }, [bankLoad]);
@@ -271,6 +306,7 @@ export default function AccountPage() {
     }
   }
 
+  if (destination) return <BankDestination household={destination} />;
   if (!user) {
     return (
       <AppShell onRefresh={refreshAccount}>
@@ -320,6 +356,7 @@ export default function AccountPage() {
         </div>
       </section>
 
+      <HouseholdPicker choices={choices} status={bankStatus} />
       <AIOption/>
       <div className="account-grid">
         <section className="account-panel">
@@ -385,7 +422,7 @@ export default function AccountPage() {
                   {c.status === "reauth" ? "Sign in again" : c.status}
                 </motion.span>
                 <span>{formatSynced(c.last_synced_at)}</span>
-                <span style={{ textTransform: "capitalize" }}>{c.provider}</span>
+                <span style={{ textTransform: "capitalize" }}>{c.provider}{c.bank_mode === "test" ? " · Test bank" : ""}</span>
               </div>
             </div>
             {c.status !== "disconnected" && (
@@ -401,8 +438,9 @@ export default function AccountPage() {
                   </>
                 ) : (
                   <>
-                    {!linksPaused && ((c.status === "reauth" && c.provider === "plaid") ||
-                      (c.provider === "flinks" && (c.status === "reauth" || c.status === "error"))) ? (
+                    {canRefresh(bankStatus, c) && ((c.status === "reauth" && c.provider === "plaid") ||
+                      (c.provider === "flinks" && (c.status === "reauth" || c.status === "error" ||
+                        (liveFlinks(c) && c.status === "active")))) ? (
                       <Link
                         className="btn btn-primary"
                         href={reconnectPath({
@@ -411,10 +449,10 @@ export default function AccountPage() {
                           code: c.provider === "flinks" ? "FLINKS_LOGIN_REQUIRED" : "ITEM_LOGIN_REQUIRED",
                         })}
                       >
-                        Reconnect with {c.provider === "flinks" ? "Flinks" : "Plaid"}
+                        {c.status === "active" ? "Refresh" : "Reconnect"} with {c.provider === "flinks" ? "Flinks" : "Plaid"}
                       </Link>
                     ) : null}
-                    {!linksPaused && c.status !== "reauth" && (
+                    {canRefresh(bankStatus, c) && c.status !== "reauth" && (!liveFlinks(c) || c.status === "pending") && (
                       <button
                         type="button"
                         className="btn btn-ghost"
@@ -439,19 +477,23 @@ export default function AccountPage() {
               <div className="bank-guidance" role="status">
                 {disconnectId === c.id
                   ? c.provider === "flinks"
-                    ? "Woney will stop syncing and forget this bank login. Your past activity stays in Woney. This won’t delete records at Flinks."
+                    ? c.bank_mode === "live"
+                      ? "Disconnecting will stop sync and delete this login and its associated data at Flinks. Imported activity stays in Woney."
+                      : "Woney will stop syncing and forget this bank login. Your past activity stays in Woney. This won’t delete records at Flinks."
                     : "Disconnect this bank? Woney will stop syncing it and keep your imported accounts and transactions."
-                  : linksPaused && c.status !== "disconnected"
+                  : !canRefresh(bankStatus, c) && c.status !== "disconnected"
                     ? "Sync is paused. Your imported activity remains available."
                   : c.status === "pending"
                     ? "Bank linked. Transactions are still being prepared. Choose Sync in a few minutes."
                     : c.status === "error"
                       ? c.provider === "flinks"
-                        ? "Choose Sync to retry the import. If it fails again, reconnect with Flinks."
+                        ? liveFlinks(c)
+                          ? "Reconnect with Flinks to refresh your activity. If you were disconnecting, try Disconnect again."
+                          : "Choose Sync to retry the import. If it fails again, reconnect with Flinks."
                         : "Your bank is linked. Choose Sync to retry the import."
                       : c.status === "disconnected"
                         ? "Sync stopped. Previously imported accounts and transactions are still available."
-                        : null}
+                        : liveFlinks(c) ? "Sign in with Flinks to fetch new activity. Sync alone reads the latest saved data." : null}
               </div>
             )}
             {bankError?.id === c.id && (
@@ -462,7 +504,7 @@ export default function AccountPage() {
         {bankLoad === "ready" && connections.length === 0 && (
           <div style={{ padding: 28 }}>
             <p className="muted" style={{ marginTop: 0 }}>
-              No banks linked yet. Connect a bank or upload a PDF or CSV statement.
+              No banks linked yet. See the methods available for your household.
             </p>
             {householdId && (
               <Link href={`/connect?household=${householdId}`} className="btn btn-primary">
@@ -560,8 +602,8 @@ export default function AccountPage() {
       <section className="account-panel account-danger">
         <h3>Delete account</h3>
         <p className="panel-lede">
-          Permanently remove your account, bank links, transactions, and assistant history. This
-          cannot be undone.
+          Disconnect live banks in each household first. Deleting your account permanently removes
+          your personal households and their records. Shared households with other members remain.
         </p>
 
         {deleteStep === "idle" && (

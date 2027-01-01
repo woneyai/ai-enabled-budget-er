@@ -16,7 +16,8 @@ type Props = {
   onDone: (bank: ConnectionResponse) => void;
 };
 
-type Phase = "checking" | "ready" | "opening" | "open" | "saving" | "review";
+type Phase = "checking" | "ready" | "opening" | "open" | "saving" | "verifying" | "review";
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const closed = new Set(["COMPONENT_CLOSE_SESSION", "COMPONENT_DENY_CONSENT", "COMPONENT_DENY_TERMS"]);
 const expired = new Set(["UNAUTHORIZED", "SESSION_EXPIRED", "SESSION_NONEXISTENT", "TOKEN_INVALID", "INVALID_TOKEN"]);
 
@@ -42,7 +43,26 @@ function readLoginId(data: Record<string, unknown>) {
   }
   const id = ids[0];
   return typeof id === "string" && ids.every((v) => v === id) &&
-    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) ? id : null;
+    uuid.test(id) ? id : null;
+}
+
+// Flinks emits an array in ACCOUNT_SELECTED and comma-separated IDs in
+// REDIRECT. The server compares the selection with a signed webhook.
+function readSelection(data: Record<string, unknown>): string[] | null {
+  const sources = [data.accountId, data.AccountId].filter((v) => v != null);
+  if (typeof data.url === "string" && data.url.includes("?")) {
+    const query = new URLSearchParams(data.url.slice(data.url.indexOf("?") + 1).split("#")[0]);
+    sources.push(...query.getAll("accountId"), ...query.getAll("AccountId"));
+  }
+  let selected: string[] | null = null;
+  for (const source of sources) {
+    const ids = Array.isArray(source) ? source : typeof source === "string" ? source.split(",") : [];
+    if (!ids.length || ids.length > 100 || ids.some((id) => typeof id !== "string" || !uuid.test(id))) return [];
+    const scope = ids.map((id) => id.toLowerCase()).sort();
+    if (new Set(scope).size !== ids.length || (selected && selected.join() !== scope.join())) return [];
+    selected = scope;
+  }
+  return selected;
 }
 
 export default function FlinksConnect({ householdId, connectionId, status, onDone, onBusy }: Props) {
@@ -51,6 +71,7 @@ export default function FlinksConnect({ householdId, connectionId, status, onDon
   const sandbox = status.flinks_mode === "test";
   const checkExisting = Boolean(origin && sandbox && !connectionId);
   const frame = useRef<HTMLIFrameElement>(null);
+  const portalId = useRef("");
   const mounted = useRef(false);
   const lock = useRef(false);
   const [url, setUrl] = useState("");
@@ -87,32 +108,50 @@ export default function FlinksConnect({ householdId, connectionId, status, onDon
 
   const reset = useCallback((error = "", review = false) => {
     lock.current = false;
+    portalId.current = "";
     setUrl("");
     setProblem(error);
     setPhase(review ? "review" : "ready");
     onBusy(false);
   }, [onBusy]);
 
-  const save = useCallback(async (loginId: string | null) => {
+  const save = useCallback(async (loginId: string | null, accounts?: string[] | null) => {
     if (!connectionId && !loginId) return reset("Flinks didn’t confirm the connection. Please try again.");
+    const proof = !sandbox && !connectionId && accounts?.length && portalId.current
+      ? { portalId: portalId.current, accountIds: accounts } : undefined;
+    if (!sandbox && !connectionId && !proof) return reset("Flinks didn’t confirm your selection. Select your accounts again.");
     setPhase("saving");
     setUrl("");
     try {
-      const bank = connectionId
-        ? await api.syncConnection(connectionId)
-        : await api.createConnection(householdId, loginId!);
-      if (mounted.current) onDone(bank);
+      for (let attempt = 0; mounted.current; attempt++) {
+        try {
+          const bank = connectionId
+            ? await api.syncConnection(connectionId)
+            : await api.createConnection(householdId, loginId!, proof);
+          if (mounted.current) onDone(bank);
+          return;
+        } catch (error) {
+          // This response means no write occurred. Never retry an ambiguous
+          // network failure or replay a consumed authorization.
+          if (!proof || getApiDetail(error) !== "flinks_verification_pending") throw error;
+          if (!mounted.current) return;
+          if (attempt >= 10) return reset("Flinks hasn’t confirmed your accounts yet. Try connecting again in a few minutes.");
+          setPhase("verifying");
+          await new Promise((resolve) => setTimeout(resolve, 2500));
+        }
+      }
     } catch (error) {
       if (!mounted.current) return;
       if (isUnauthorized(error)) return signIn();
       if (getApiDetail(error) === "flinks_duplicate") return reset("This bank is already linked.", true);
       reset("We couldn’t confirm the import. Check your linked banks before trying again.", true);
     }
-  }, [householdId, connectionId, onDone, signIn, reset]);
+  }, [householdId, connectionId, sandbox, onDone, signIn, reset]);
 
   useEffect(() => {
     if (phase !== "open" || !origin) return;
     let finished = false;
+    let selected: string[] | null = null;
     function message(event: MessageEvent) {
       if (finished || !frame.current || event.source !== frame.current.contentWindow || event.origin !== origin) return;
       let data = event.data;
@@ -127,9 +166,13 @@ export default function FlinksConnect({ householdId, connectionId, status, onDon
       } else if (expired.has(data.step) || expired.has(code) || data.step === "MAXIMUM_RETRY_REACHED") {
         finished = true;
         reset("This Flinks session ended. Open a new session to try again.");
+      } else if (data.step === "ACCOUNT_SELECTED") {
+        selected = readSelection(data);
       } else if (data.step === "REDIRECT") {
         finished = true;
-        void save(readLoginId(data));
+        const ids = readSelection(data);
+        const mismatch = selected && ids && selected.join() !== ids.join();
+        void save(readLoginId(data), mismatch ? null : ids ?? selected);
       }
     }
     window.addEventListener("message", message);
@@ -146,21 +189,24 @@ export default function FlinksConnect({ householdId, connectionId, status, onDon
     setProblem("");
     setPhase("opening");
     try {
-      const { portal_url } = await api.createFlinksPortal(householdId, connectionId);
+      const { portal_url, portal_id } = await api.createFlinksPortal(householdId, connectionId);
       if (!mounted.current) return;
       if (portal_url === null && connectionId) return save(null);
       const portal = portal_url && new URL(portal_url);
       if (!portal || portal.origin !== origin || portal.username || portal.password ||
+        (!sandbox && !connectionId && (!portal_id || !uuid.test(portal_id) ||
+          portal.searchParams.get("tag") !== portal_id || portal.searchParams.get("accountSelectorEnable") !== "true")) ||
         portal.pathname !== "/v2/" || sandbox !== (portal.searchParams.get("demo") === "true")) {
         return reset("We couldn’t verify the Flinks window. Please try again.");
       }
+      portalId.current = portal_id ?? "";
       setUrl(portal.href);
       setPhase("open");
     } catch (error) {
       if (!mounted.current) return;
       if (isUnauthorized(error)) return signIn();
       if (getApiDetail(error) === "flinks_duplicate") return reset("This bank is already linked.", true);
-      reset(userFacingError(error, "Flinks couldn’t open. Try again or upload a statement."));
+      reset(userFacingError(error, "Flinks couldn’t open. Try again in a few minutes."));
     }
   }
 
@@ -168,11 +214,13 @@ export default function FlinksConnect({ householdId, connectionId, status, onDon
   return <>
     <h2>{connectionId ? "Reconnect with Flinks" : sandbox ? "Flinks Capital" : "Link a bank with Flinks"}</h2>
     {!origin ? <p className="sub">
-      Flinks is unavailable. <a href={`/connect?tab=csv&household=${encodeURIComponent(householdId)}`}>Upload a PDF or CSV</a> to add transactions.
+      Flinks is unavailable. {status.statements_enabled === false ? "Choose another method." :
+        <><a href={`/connect?tab=csv&household=${encodeURIComponent(householdId)}`}>Upload a PDF or CSV</a> to add transactions.</>}
     </p> : <>
       <p className="sub">{sandbox
         ? "Canadian test bank. Use only Flinks test credentials. Keep your real banking details private."
-        : "Choose your bank and approve access in the Flinks window. Woney can only read your activity."}</p>
+        : connectionId ? "Sign in to update the accounts you previously selected."
+        : "Choose your bank and select the accounts you want to share. Woney can read balances and transactions."}</p>
       {problem && <p role="alert" className="error">{problem}</p>}
       {phase === "checking" ? <p role="status">Checking linked banks…</p>
         : phase === "review" ? <div className="stack">
@@ -190,6 +238,7 @@ export default function FlinksConnect({ householdId, connectionId, status, onDon
           <button type="button" className="btn btn-ghost" onClick={() => reset()}>Close Flinks</button>
         </div>
         : phase === "saving" ? <p className="sub" role="status">Checking your accounts and transactions…</p>
+        : phase === "verifying" ? <p className="sub" role="status">Waiting for Flinks to confirm your selected accounts…</p>
         : <button type="button" className="btn btn-primary" disabled={phase !== "ready"} onClick={open}>
           {phase === "opening" ? "Opening Flinks…" : connectionId ? "Reconnect with Flinks" :
             sandbox ? "Open test connection" : "Continue to Flinks"}

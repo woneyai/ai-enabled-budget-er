@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.security_events import record_security_event
-from app.connections import service, statements
+from app.connections import flinks_sessions, ownership, plaid_attempts, service, statements
 from app.connections import snaptrade as snaptrade_mod
 from app.connections.demo_seed import DemoSeedProvider
 from app.connections.flinks import FlinksProvider
@@ -28,6 +28,8 @@ from app.connections.schemas import (
     FlinksPortalResponse,
     HoldingListResponse,
     HoldingResponse,
+    PlaidCompleteRequest,
+    PlaidResumeRequest,
     PlaidExchangeRequest,
     PlaidLinkTokenRequest,
     PlaidLinkTokenResponse,
@@ -54,9 +56,14 @@ async def _bank_access(request: Request):
     if not get_settings().public_beta:
         return
     path = request.scope["route"].path
-    if path.startswith(("/v1/connections/plaid/", "/v1/connections/flinks/", "/v1/connections/snaptrade/")) or path == "/v1/connections/plaid":
-        if not path.endswith("/disconnect"):
-            raise HTTPException(403, "Bank linking is paused in the private beta.")
+    if path.endswith("/disconnect"):
+        return
+    provider = path.removeprefix("/v1/connections/").split("/")[0]
+    settings = get_settings()
+    if (provider == "snaptrade"
+            or (provider == "plaid" and not settings.plaid_configured)
+            or (provider == "flinks" and settings.flinks_mode == "disabled")):
+        raise HTTPException(403, "Bank linking is paused in the private beta.")
 
 
 router = APIRouter(prefix="/v1/connections", tags=["connections"], dependencies=[Depends(_bank_access)])
@@ -147,6 +154,35 @@ def _tx_responses(items, enrichments, merchants, categories) -> list[Transaction
     return responses
 
 
+@router.get("/bank-target")
+async def bank_target(household_id: uuid.UUID, user: CurrentUser, db: DbDep, response: Response):
+    await _require_membership(db, user, household_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"target": ownership.bank_target(user.id, household_id)}
+
+
+@router.post("/plaid/link-resume", response_model=PlaidLinkTokenResponse)
+async def resume_plaid_link(
+    body: PlaidResumeRequest, user: CurrentUser, db: DbDep, request: Request, response: Response,
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    await _require_mfa_enabled(user, db, request)
+    await _require_owner(db, user, body.household_id)
+    await plaid_attempts.guard_household(db, body.household_id, user.id)
+    if body.connection_id:
+        connection = await service.get_connection_for_user(db, body.connection_id, user.id)
+        if (connection is None or connection.household_id != body.household_id
+                or connection.provider != "plaid" or connection.status == "disconnected"
+                or not service.sync_allowed(connection, user.id)):
+            raise HTTPException(409, "plaid_incompatible")
+    token = await plaid_attempts.recover(
+        db, user.id, body.household_id, body.connection_id, body.attempt_id, consume=False,
+    )
+    return PlaidLinkTokenResponse(
+        link_token=token, attempt_id=body.attempt_id, update_mode=body.connection_id is not None,
+    )
+
+
 @router.post("/plaid/link-token", response_model=PlaidLinkTokenResponse)
 async def create_plaid_link_token(
     body: PlaidLinkTokenRequest, user: CurrentUser, db: DbDep, request: Request, response: Response
@@ -155,6 +191,10 @@ async def create_plaid_link_token(
     await _require_mfa_enabled(user, db, request)
     await _require_membership(db, user, body.household_id)
     await _require_owner(db, user, body.household_id)
+    from app.core.rate_limit import check_rate_limit
+
+    check_rate_limit(request, bucket=f"plaid-link:{user.id}", limit=10, window_seconds=300)
+    await plaid_attempts.guard_household(db, body.household_id, user.id)
     access_token: str | None = None
     update_mode = False
     if body.connection_id is not None:
@@ -167,6 +207,8 @@ async def create_plaid_link_token(
                 "Only Plaid connections can be reconnected with Link update mode",
             )
         try:
+            if not service.sync_allowed(connection, user.id):
+                raise HTTPException(409, "plaid_incompatible")
             access_token = access_token_for(connection)
         except ProviderError:
             raise HTTPException(409, "plaid_incompatible") from None
@@ -178,6 +220,9 @@ async def create_plaid_link_token(
         )
     except ProviderError as exc:
         raise HTTPException(503, public_reason(exc)) from None
+    attempt_id = await plaid_attempts.remember(
+        db, user.id, body.household_id, body.connection_id, token,
+    )
     await record_security_event(
         db,
         event_type="plaid_link_token",
@@ -190,7 +235,7 @@ async def create_plaid_link_token(
         },
         commit=True,
     )
-    return PlaidLinkTokenResponse(link_token=token, update_mode=update_mode)
+    return PlaidLinkTokenResponse(link_token=token, update_mode=update_mode, attempt_id=attempt_id)
 
 
 @router.post("/plaid/{connection_id}/reauth-complete", response_model=ConnectionResponse)
@@ -200,6 +245,7 @@ async def complete_plaid_reauth(
     db: DbDep,
     provider: ProviderDep,
     request: Request,
+    body: PlaidCompleteRequest | None = None,
 ):
     """After Plaid Link update mode succeeds, pull a fresh snapshot."""
     await _require_mfa_enabled(user, db, request)
@@ -207,8 +253,14 @@ async def complete_plaid_reauth(
     if connection is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
     await _require_owner(db, user, connection.household_id)
-    if connection.provider != "plaid" or connection.status == "disconnected":
+    if (connection.provider != "plaid" or connection.status == "disconnected"
+            or not service.sync_allowed(connection, user.id)):
         raise HTTPException(409, "plaid_incompatible")
+    await plaid_attempts.guard_household(db, connection.household_id, user.id)
+    await plaid_attempts.recover(
+        db, user.id, connection.household_id, connection_id, body.attempt_id if body else None,
+        consume=True,
+    )
     try:
         connection = await service.sync_connection(db, connection, provider)
     except ProviderError as exc:
@@ -254,15 +306,22 @@ async def _bank_already_linked(db: AsyncSession, household_id: uuid.UUID, instit
 async def _link_plaid(
     db: AsyncSession, user: User, household_id: uuid.UUID, request: Request,
     *, public_token: str | None = None, link_session_id: str | None = None,
+    attempt_id: uuid.UUID | None = None, institution_id: str | None = None,
 ) -> BankConnection:
     await _require_mfa_enabled(user, db, request)
     await _require_membership(db, user, household_id)
     await _require_owner(db, user, household_id)
     settings = get_settings()
     sample = public_token is None
+    if sample and settings.plaid_mode != "test":
+        raise HTTPException(404, "plaid_incompatible")
+    await plaid_attempts.guard_household(db, household_id, user.id)
+    if not sample:
+        await plaid_attempts.recover(db, user.id, household_id, None, attempt_id, consume=True)
+        # Early duplicate warning only. The institution is confirmed again with Plaid.
+        if institution_id and await _bank_already_linked(db, household_id, institution_id):
+            raise HTTPException(409, "plaid_duplicate")
     if sample:
-        if settings.plaid_mode != "test":
-            raise HTTPException(404, "plaid_incompatible")
         if await _bank_already_linked(db, household_id, TEST_INSTITUTION):
             raise HTTPException(409, "plaid_duplicate")
 
@@ -295,7 +354,7 @@ async def _link_plaid(
         connection = await service.create_connection(
             db, household_id, item.access_token, provider="plaid", institution_name=name,
             plaid_item_id=item.item_id, plaid_env=settings.plaid_env,
-            plaid_institution_id=institution,
+            plaid_institution_id=institution, bank_mode=settings.plaid_mode, linked_by_user_id=user.id,
         )
     except (ProviderError, HTTPException, IntegrityError) as exc:
         # A concurrent exchange might already own this exact Item. Revoke
@@ -340,6 +399,7 @@ async def create_plaid_connection(
     return await _link_plaid(
         db, user, body.household_id, request,
         public_token=body.public_token, link_session_id=body.link_session_id,
+        attempt_id=body.attempt_id, institution_id=body.institution_id,
     )
 
 
@@ -362,8 +422,10 @@ async def disconnect_plaid(
     await db.refresh(connection, with_for_update=True)
     if connection.status == "disconnected":
         return connection
+    if connection.bank_mode == "live" and connection.linked_by_user_id != user.id:
+        raise HTTPException(403, "Only the person who linked this bank can disconnect it.")
     try:
-        token = access_token_for(connection)
+        token = access_token_for(connection, revoke=True)
     except ProviderError:
         raise HTTPException(409, "plaid_incompatible") from None
     try:
@@ -592,29 +654,46 @@ async def import_csv_statement(user: CurrentUser, db: DbDep, request: Request):
     return await statements.save(db, user.id, request, upload, legacy=True)
 
 
+@router.post("/flinks/webhook")
+async def flinks_webhook(db: DbDep, request: Request):
+    await flinks_sessions.verify_webhook(db, request)
+    return {"received": True}
+
+
+async def _flinks_household(db: AsyncSession, household_id: uuid.UUID, user_id: uuid.UUID):
+    if get_settings().flinks_mode == "live":
+        await ownership.require_personal_household(db, household_id, user_id)
+    elif get_settings().flinks_mode == "test":
+        await ownership.require_sample_household(db, household_id)
+    else:
+        raise HTTPException(503, "Flinks is unavailable.")
+
+
 @router.post("/flinks/portal", response_model=FlinksPortalResponse)
 async def flinks_portal(
     body: FlinksPortalRequest, user: CurrentUser, db: DbDep, request: Request, response: Response
 ):
-    from app.core.security import decrypt_secret
+    from app.core.rate_limit import check_rate_limit
 
     await _require_mfa_enabled(user, db, request)
     await _require_membership(db, user, body.household_id)
     await _require_owner(db, user, body.household_id)
-    login_id = None
+    check_rate_limit(request, bucket=f"flinks-portal:{user.id}", limit=10, window_seconds=300)
+    connection = None
     if body.connection_id:
         connection = await service.get_connection_for_user(db, body.connection_id, user.id)
         if not connection or connection.household_id != body.household_id or connection.provider != "flinks":
             raise HTTPException(404, "Flinks connection not found")
         if connection.status == "disconnected":
             raise HTTPException(409, "This bank is disconnected.")
-        try:
-            login_id = FlinksProvider().decode(decrypt_secret(connection.login_id_encrypted)).login_id
-        except ProviderError:
-            raise HTTPException(409, "This connection uses a different Flinks instance.") from None
+        if connection.bank_mode != get_settings().flinks_mode:
+            raise HTTPException(409, "This connection uses a different Flinks instance.")
+        if connection.bank_mode == "live" and connection.linked_by_user_id != user.id:
+            raise HTTPException(403, "Only the person who linked this bank can reconnect it.")
+    await _flinks_household(db, body.household_id, user.id)
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return FlinksPortalResponse(portal_url=await FlinksProvider().portal(login_id))
+        return await flinks_sessions.issue_portal(db, user.id, body.household_id, connection)
     except ProviderError as exc:
         raise HTTPException(503, str(exc)) from None
 
@@ -623,7 +702,7 @@ async def flinks_portal(
 async def disconnect_flinks(
     connection_id: uuid.UUID, user: CurrentUser, db: DbDep, request: Request,
 ):
-    """Stop Woney sync without deleting anything from a shared Toolbox instance."""
+    """Revoke confirmed private access. Shared Toolbox connections are local only."""
     await _require_mfa_enabled(user, db, request)
     connection = await service.get_connection_for_user(db, connection_id, user.id)
     if connection is None or connection.provider != "flinks":
@@ -631,7 +710,13 @@ async def disconnect_flinks(
     await _require_owner(db, user, connection.household_id)
     if connection.status == "disconnected":
         return connection
-    connection = await service.disconnect_bank(db, connection, expected="flinks")
+    if connection.bank_mode == "live" and connection.linked_by_user_id != user.id:
+        raise HTTPException(403, "Only the person who linked this bank can disconnect it.")
+    try:
+        await flinks_sessions.revoke(db, connection)
+        connection = await service.disconnect_bank(db, connection, expected="flinks")
+    except ProviderError as exc:
+        raise HTTPException(503, str(exc)) from None
     await record_security_event(
         db, event_type="flinks_disconnected", user_id=user.id, request=request,
         meta={"connection_id": str(connection_id)}, commit=True,
@@ -651,14 +736,14 @@ async def create_connection(
     await _require_membership(db, user, body.household_id)
     await _require_owner(db, user, body.household_id)
     is_demo = body.login_id.startswith("demo-seed:")
-    if get_settings().public_beta and not is_demo:
+    if is_demo:
+        await ownership.require_sample_household(db, body.household_id)
+    if get_settings().public_beta and not is_demo and get_settings().flinks_mode == "disabled":
         raise HTTPException(403, "Bank linking is paused.")
     if is_demo and get_settings().public_beta:
         # Repeated taps or concurrent devices must not double the household's history.
         if body.login_id != "demo-seed:scotia:180":
             raise HTTPException(400, "Choose the sample bank.")
-        from app.households.models import Household
-        await db.scalar(select(Household.id).where(Household.id == body.household_id).with_for_update())
         existing = await db.scalar(select(BankConnection).where(
             BankConnection.household_id == body.household_id, BankConnection.provider == "demo",
         ))
@@ -668,20 +753,26 @@ async def create_connection(
             return existing
     is_flinks_link = not is_demo and isinstance(provider, CompositeBankProvider)
     if is_flinks_link:
-        if not get_settings().flinks_connect_url:
-            raise HTTPException(503, "Flinks is unavailable. Import a statement instead.")
+        await _flinks_household(db, body.household_id, user.id)
         try:
-            login = FlinksProvider().bind(body.login_id)
+            login = await flinks_sessions.authorize_login(
+                db, user.id, body.household_id, body.login_id, body.flinks_portal_id, body.flinks_account_ids,
+            )
         except ValueError:
             raise HTTPException(400, "Finish connecting with Flinks and try again.") from None
         connection = await service.link_flinks(
-            db, body.household_id, login, toolbox=get_settings().flinks_mode == "test"
+            db, body.household_id, login, toolbox=get_settings().flinks_mode == "test", user_id=user.id,
         )
         if connection is None:
             raise HTTPException(409, "flinks_duplicate")
     else:
+        # Non-composite adapters are local synthetic fixtures only. Never
+        # accept a caller-supplied provider credential through this path in beta.
+        if not is_demo and (get_settings().public_beta or get_settings().flinks_mode == "live"):
+            raise HTTPException(403, "Connect with Flinks to continue.")
         connection = await service.create_connection(
             db, body.household_id, body.login_id, provider="demo" if is_demo else "flinks",
+            bank_mode=None if is_demo else "test", linked_by_user_id=None if is_demo else user.id,
             # Hold the household lock until all sample rows have been saved.
             commit=not (is_demo and get_settings().public_beta),
         )
@@ -750,7 +841,7 @@ async def resync_connection(
     if connection.status == "disconnected":
         raise HTTPException(409, "plaid_incompatible" if connection.provider == "plaid"
                             else "This bank is disconnected.")
-    if get_settings().public_beta and connection.provider != "demo":
+    if not service.sync_allowed(connection, user.id):
         raise HTTPException(403, "Bank synchronization is paused in the private beta.")
     if connection.provider == "csv":
         raise HTTPException(

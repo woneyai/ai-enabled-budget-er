@@ -32,7 +32,23 @@ def test_modes_require_compatible_settings():
     assert settings.plaid_mode == settings.flinks_mode == "test"
     settings.flinks_base_url = "https://example-api.private.fin.ag/"
     settings.plaid_env = "production"
+    assert settings.plaid_mode == settings.flinks_mode == "disabled"
+    settings.plaid_rollout = settings.flinks_rollout = "live"
+    assert settings.plaid_mode == settings.flinks_mode == "disabled"
+    settings.flinks_customer_id = str(uuid.uuid4())
+    settings.flinks_webhook_secret = "test-only"
+    settings.plaid_webhook_url = "https://api.example.org/v1/connections/plaid/webhook"
+    settings.public_app_url = "https://woneyai.vercel.app"
+    settings.plaid_redirect_uri = "https://woneyai.vercel.app/connect/plaid/return"
     assert settings.plaid_mode == settings.flinks_mode == "live"
+    for field, invalid in (
+        ("plaid_redirect_uri", "https://other.example/connect/plaid/return"),
+        ("plaid_products", "transactions,auth"), ("plaid_country_codes", "US"),
+        ("plaid_rollout", "test"), ("plaid_env", "sandbox"),
+        ("plaid_webhook_url", "http://api.example.org/v1/connections/plaid/webhook"),
+    ):
+        changed = settings.model_copy(update={field: invalid})
+        assert changed.plaid_mode == "disabled" and changed.flinks_mode == "live"
     settings.flinks_base_url = "https://unconfigured.example"
     settings.plaid_env = "invalid"
     assert not settings.flinks_connect_url and not settings.plaid_configured

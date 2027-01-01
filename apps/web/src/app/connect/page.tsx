@@ -7,7 +7,10 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { DocumentUpload } from "@/components/DocumentUpload";
 import FlinksConnect from "@/components/FlinksConnect";
 import { PlaidConnect } from "@/components/PlaidConnect";
-import type { BankStatus } from "@woney/api-client";
+import { canLinkBank, type BankStatus, type HouseholdResponse } from "@woney/api-client";
+import { BankConsent } from "./BankConsent";
+import { mobileDestination, wrongBankTarget } from "@/lib/bankTarget";
+import { BankDestination } from "@/components/BankDestination";
 import { AnimatedToast } from "@/components/AnimatedToast";
 import { Segmented } from "@/components/Segmented";
 import { ConnectCardSkeleton } from "@/components/Skeleton";
@@ -25,10 +28,16 @@ function ConnectInner() {
   const params = useSearchParams();
   const reduceMotion = useReducedMotion();
   const requested = params.get("household");
-  const [householdId, setHouseholdId] = useState<string | null>(null);
+  const [household, setHousehold] = useState<HouseholdResponse>();
+  const [destination, setDestination] = useState<HouseholdResponse>();
+  const householdId = household?.id;
   const [attempt, setAttempt] = useState(0);
   const [banks, setBanks] = useState<BankStatus>();
   const beta = banks?.private_beta === true;
+  const [personal, setPersonal] = useState(false);
+  const plaid = canLinkBank(banks, "plaid") && (!personal || banks?.plaid_mode === "live");
+  const flinks = canLinkBank(banks, "flinks") && (!personal || banks?.flinks_mode === "live");
+  const available = plaid || flinks;
   const sampleOnly = banks?.statements_enabled === false;
   const [methodBusy, setMethodBusy] = useState(false);
   const reconnectId = params.get("reconnect");
@@ -65,11 +74,21 @@ function ConnectInner() {
     }
     api
       .listHouseholds()
-      .then((list) => {
+      .then(async (list) => {
         if (!current) return;
-        const choice = requested ? list.find((h) => h.id === requested) : list[0];
-        if (choice) setHouseholdId(choice.id);
-        else setError("This household is unavailable. Open your dashboard to choose another account.");
+        const mobile = await mobileDestination(list);
+        if (!current) return;
+        if (mobile === null || (mobile && requested && mobile.id !== requested)) {
+          setError(wrongBankTarget);
+          return;
+        }
+        const choice = mobile ?? (requested ? list.find((h) => h.id === requested) : list[0]);
+        if (!choice) {
+          setError("This household is unavailable. Open your dashboard to choose another account.");
+          return;
+        }
+        if (choice.id !== list[0]?.id) setDestination(choice);
+        else setHousehold(choice);
       })
       .catch((err) => {
         if (!current) return;
@@ -88,11 +107,27 @@ function ConnectInner() {
     setError(null);
     (async () => {
       try {
-        const [me, health] = await Promise.all([api.me(), api.getBankStatus()]);
+        const [me, health, connections] = await Promise.all([
+          api.me(), api.getBankStatus(), api.listConnections(householdId).catch(() => []),
+        ]);
         if (cancelled) return;
+        const isPersonal = connections.some(c => c.bank_mode === "live");
+        setPersonal(isPersonal);
         setBanks(health);
-        if (health.private_beta && tab !== "demo" && tab !== "csv") {
-          setTab("demo");
+        if (health.private_beta && isPersonal) {
+          const live = (p: "plaid" | "flinks") =>
+            canLinkBank(health, p) && (p === "plaid" ? health.plaid_mode : health.flinks_mode) === "live";
+          if ((tab !== "plaid" && tab !== "flinks") || !live(tab)) {
+            if (!reconnectId && (live("plaid") || live("flinks"))) {
+              setTab(live("plaid") ? "plaid" : "flinks");
+            } else {
+              router.replace("/account#connections");
+            }
+            return;
+          }
+        }
+        if (health.private_beta && tab !== "demo" && tab !== "csv" && !canLinkBank(health, tab)) {
+          setTab(!reconnectId && !params.has("tab") && canLinkBank(health, "flinks") ? "flinks" : "demo");
           return;
         }
         if (cancelled) return;
@@ -151,7 +186,7 @@ function ConnectInner() {
     return () => {
       cancelled = true;
     };
-  }, [householdId, tab, attempt, reconnectId, router, snapStatus, snaptradeConnectionId, snaptradeReturn]);
+  }, [householdId, tab, attempt, reconnectId, router, snapStatus, snaptradeConnectionId, snaptradeReturn, params]);
 
   const openBrokerage = useCallback(
     async (broker?: string) => {
@@ -190,7 +225,8 @@ function ConnectInner() {
     }
   }
 
-  if (!householdId) {
+  if (destination) return <BankDestination household={destination} />;
+  if (!householdId || !household) {
     return (
       <main className="auth">
         {error ? (
@@ -220,11 +256,11 @@ function ConnectInner() {
     <AppShell householdId={householdId}>
       <div className="page-header">
         <div>
-          <h1>{!banks || beta ? "Add an activity" : reconnectId ? "Reconnect your bank" : "Link accounts"}</h1>
+          <h1>{reconnectId && canLinkBank(banks, tab) ? "Reconnect your bank" : !banks || beta ? "Add an activity" : "Link accounts"}</h1>
           <p>
-            {!banks ? "Checking available methods…" : beta ? "Explore Woney with sample activity. Live bank connections are paused." : reconnectId
+            {!banks ? "Checking available methods…" : beta && !available ? "Explore Woney with sample activity. Live bank connections are paused." : reconnectId && canLinkBank(banks, tab)
               ? "Sign in with your bank to restore your existing connection."
-              : "Link a bank or brokerage, or upload a PDF or CSV statement."}
+              : "Choose how to add accounts and transactions to your household."}
           </p>
         </div>
         <div className="page-actions">
@@ -235,20 +271,27 @@ function ConnectInner() {
       </div>
 
       <div className="connect-flow">
-        {banks && (beta || !reconnectId) && (
+        {banks && (!reconnectId || (beta && !canLinkBank(banks, tab))) && (
           <Segmented<Tab>
             aria-label="Connection method"
             layoutId="connect-method-pill"
             value={tab}
             onChange={(next) => {
-              if (status !== "syncing" && (beta || !reconnectId) && !methodBusy && next !== tab) {
-
+              if (status !== "syncing" && !methodBusy && next !== tab) {
+                if (reconnectId) {
+                  router.replace(`/connect?tab=${next}`);
+                  return;
+                }
                 setTab(next);
               }
             }}
             options={beta ? [
-              { value: "demo", label: "Sample bank" },
-              { value: "csv", label: sampleOnly ? "Sample statement" : "Upload documents" },
+              ...(!personal ? [
+                { value: "demo" as const, label: "Sample bank" },
+                { value: "csv" as const, label: sampleOnly ? "Sample statement" : "Upload documents" },
+              ] : []),
+              ...(plaid ? [{ value: "plaid" as const, label: "Plaid" }] : []),
+              ...(flinks ? [{ value: "flinks" as const, label: "Flinks" }] : []),
             ] : [
               { value: "plaid", label: "Plaid" },
               { value: "flinks", label: "Flinks" },
@@ -310,7 +353,6 @@ function ConnectInner() {
                 exit={reduceMotion ? undefined : { opacity: 0, y: -6 }}
                 transition={{ duration: reduceMotion ? 0 : 0.22, ease: EASE }}
               >
-                <h2>Secure bank link</h2>
                 {mfaEnabled === false ? (
                   <div>
                     <p className="error" style={{ marginTop: 0 }}>
@@ -324,14 +366,17 @@ function ConnectInner() {
                   <p className="sub" role="status">
                     {status === "error" ? "Plaid is unavailable." : "Checking Plaid availability…"}
                   </p>
-                ) : banks.plaid_mode === "live" || banks.plaid_mode === "test" ? (
-                  <PlaidConnect
-                    key={`${householdId}:${reconnectId}:${banks.plaid_mode}`}
-                    householdId={householdId}
-                    reconnectId={reconnectId}
-                    sandbox={banks.plaid_mode === "test"}
-                    onBusy={setMethodBusy}
-                  />
+                ) : plaid && mfaEnabled ? (
+                  <BankConsent key={`${householdId}:${reconnectId}:${banks.plaid_mode}`}
+                    provider="Plaid" test={banks.plaid_mode === "test"} household={household.name}>
+                    <h2>Secure bank link</h2>
+                    <PlaidConnect
+                      householdId={householdId}
+                      reconnectId={reconnectId}
+                      sandbox={banks.plaid_mode === "test"}
+                      onBusy={setMethodBusy}
+                    />
+                  </BankConsent>
                 ) : (
                   <>
                     <p className="sub">Plaid is unavailable. You can still upload a statement.</p>
@@ -344,7 +389,7 @@ function ConnectInner() {
             )
           ) : null}
 
-          {tab === "brokerages" ? (
+          {tab === "brokerages" && banks && !beta ? (
             mfaEnabled === null ? (
               <motion.div
                 key="broker-sk"
@@ -435,15 +480,19 @@ function ConnectInner() {
                   onBusy={setMethodBusy}
                   onDone={() => router.replace("/dashboard")}
                 />
+              ) : banks && flinks ? (
+                <BankConsent key={`${householdId}:${reconnectId}:${banks.flinks_mode}`}
+                  provider="Flinks" test={banks.flinks_mode === "test"} household={household.name}>
+                  <FlinksConnect
+                    householdId={householdId}
+                    connectionId={reconnectId ?? undefined}
+                    status={banks}
+                    onBusy={setMethodBusy}
+                    onDone={(bank) => router.replace(bank.status === "active" ? "/dashboard" : "/account#connections")}
+                  />
+                </BankConsent>
               ) : banks ? (
-                <FlinksConnect
-                  key={`${householdId}:${reconnectId}:${banks.flinks_mode}`}
-                  householdId={householdId}
-                  connectionId={reconnectId ?? undefined}
-                  status={banks}
-                  onBusy={setMethodBusy}
-                  onDone={(bank) => router.replace(bank.status === "active" ? "/dashboard" : "/account#connections")}
-                />
+                <p className="sub">Flinks is unavailable. Choose another method.</p>
               ) : (
                 status !== "error" && <p role="status">Checking Flinks availability…</p>
               )}
@@ -503,10 +552,16 @@ function ConnectInner() {
   );
 }
 
+function ConnectRoute() {
+  // Never carry consent from another household, method or reconnect attempt.
+  const params = useSearchParams();
+  return <ConnectInner key={params.toString()} />;
+}
+
 export default function ConnectPage() {
   return (
     <Suspense>
-      <ConnectInner />
+      <ConnectRoute />
     </Suspense>
   );
 }

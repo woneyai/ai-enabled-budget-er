@@ -9,7 +9,15 @@ import { rememberConnection } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
 import { getApiDetail, isUnauthorized, userFacingError } from "@/lib/errors";
 
+export const plaidResumeKey = "woney.plaid.resume";
+
+export type PlaidReturn = {
+  attemptId: string;
+  receivedRedirectUri: string;
+};
+
 type Props = {
+  resume?: PlaidReturn;
   householdId: string;
   reconnectId: string | null;
   sandbox: boolean;
@@ -43,7 +51,7 @@ export function PlaidConnect(props: Props) {
   return <PlaidAttempt key={attempt} {...props} retry={() => setAttempt((n) => n + 1)} />;
 }
 
-function PlaidAttempt({ householdId, reconnectId, sandbox, onBusy, retry }: Props & { retry: () => void }) {
+function PlaidAttempt({ resume, householdId, reconnectId, sandbox, onBusy, retry }: Props & { retry: () => void }) {
   const router = useRouter();
   const [token, setToken] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -51,6 +59,8 @@ function PlaidAttempt({ householdId, reconnectId, sandbox, onBusy, retry }: Prop
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const request = useRef<ReturnType<typeof api.createPlaidLinkToken> | null>(null);
+  const attemptId = useRef<string | undefined>(undefined);
+  const resumed = useRef(false);
   const active = useRef(false);
   const phase = useRef<"idle" | "open" | "submitted">("idle");
 
@@ -63,13 +73,20 @@ function PlaidAttempt({ householdId, reconnectId, sandbox, onBusy, retry }: Prop
     active.current = true;
     let cancelled = false;
     // Keep the in-flight request across React's development effect replay.
-    request.current ??= api.createPlaidLinkToken(householdId, reconnectId || undefined);
+    request.current ??= resume
+      ? api.resumePlaidLink(householdId, resume.attemptId, reconnectId || undefined)
+      : api.createPlaidLinkToken(householdId, reconnectId || undefined);
     request.current.then((result) => {
       if (cancelled || phase.current !== "idle") return;
       if (!result.link_token || Boolean(result.update_mode) !== Boolean(reconnectId)) {
         setFailure({ message: "We couldn’t prepare this bank link. Please try again." });
         return;
       }
+      if (resume && result.attempt_id !== resume.attemptId) {
+        setFailure({ message: "This bank link expired. Start again from your accounts." });
+        return;
+      }
+      attemptId.current = result.attempt_id ?? undefined;
       setToken(result.link_token);
     }).catch((err) => {
       if (cancelled || phase.current !== "idle") return;
@@ -80,11 +97,12 @@ function PlaidAttempt({ householdId, reconnectId, sandbox, onBusy, retry }: Prop
       cancelled = true;
       active.current = false;
     };
-  }, [householdId, reconnectId]);
+  }, [householdId, reconnectId, resume]);
 
   async function save(create: () => Promise<ConnectionResponse>) {
     if (!active.current || phase.current === "submitted") return;
     phase.current = "submitted";
+    if (attemptId.current) sessionStorage.removeItem(plaidResumeKey);
     onBusy(true);
     setSaving(true);
     setFailure(null);
@@ -103,14 +121,18 @@ function PlaidAttempt({ householdId, reconnectId, sandbox, onBusy, retry }: Prop
 
   const { ready, open, error } = usePlaidLink({
     token,
+    ...(token && resume ? { receivedRedirectUri: resume.receivedRedirectUri } : {}),
     onLoad: () => setLoaded(true),
     onSuccess: (publicToken, metadata) => {
       if (!active.current || phase.current !== "open") return;
       if (reconnectId) {
         // Update mode repairs the existing Item. It never exchanges a new public token.
-        void save(() => api.completePlaidReauth(reconnectId));
+        void save(() => api.completePlaidReauth(reconnectId, attemptId.current));
       } else if (publicToken) {
-        void save(() => api.createPlaidConnection(householdId, publicToken, metadata?.link_session_id));
+        void save(() => api.createPlaidConnection(
+          householdId, publicToken, metadata?.link_session_id, attemptId.current,
+          metadata?.institution?.institution_id,
+        ));
       } else {
         phase.current = "idle";
         onBusy(false);
@@ -121,6 +143,10 @@ function PlaidAttempt({ householdId, reconnectId, sandbox, onBusy, retry }: Prop
       if (!active.current || phase.current === "submitted") return;
       phase.current = "idle";
       onBusy(false);
+      if (resume && !err) {
+        router.replace("/account#connections");
+        return;
+      }
       if (err) {
         setFailure({ message: err.error_code === "INVALID_LINK_TOKEN"
           ? "Your Plaid session expired. Start again to get a fresh link."
@@ -130,6 +156,32 @@ function PlaidAttempt({ householdId, reconnectId, sandbox, onBusy, retry }: Prop
   });
 
   const canOpen = ready && loaded;
+  function launch() {
+    if (!canOpen || phase.current !== "idle") return;
+    phase.current = "open";
+    onBusy(true);
+    try {
+      // Keep only opaque references for the bank redirect. The server authenticates
+      // the attempt against the current user, household, environment and update ID.
+      if (attemptId.current) {
+        sessionStorage.setItem(plaidResumeKey, JSON.stringify({
+          householdId, reconnectId, attemptId: attemptId.current, sandbox,
+        }));
+      }
+      open();
+    } catch {
+      phase.current = "idle";
+      onBusy(false);
+      setFailure({ message: "Plaid Link couldn’t open. Check that this tab allows storage." });
+    }
+  }
+  useEffect(() => {
+    if (resume && canOpen && !resumed.current) {
+      resumed.current = true;
+      launch();
+    }
+  }, [resume, canOpen]);
+
   useEffect(() => {
     if (!token || canOpen || failure || saving) return;
     const timer = setTimeout(() => setStalled(true), 20_000);
@@ -149,7 +201,9 @@ function PlaidAttempt({ householdId, reconnectId, sandbox, onBusy, retry }: Prop
           <p className="error" role="alert">
             {failure?.message ?? "Couldn’t load Plaid Link. Check your connection and reload this page."}
           </p>
-          {failure?.review ? (
+          {resume && !failure?.review ? (
+            <Link className="btn btn-primary" href="/connect?tab=plaid">Start a new link</Link>
+          ) : failure?.review ? (
             <Link className="btn btn-primary" href="/account#connections">Review linked banks</Link>
           ) : (
             <button type="button" className="btn btn-primary" onClick={reload ? () => window.location.reload() : retry}>
@@ -162,23 +216,12 @@ function PlaidAttempt({ householdId, reconnectId, sandbox, onBusy, retry }: Prop
           type="button"
           className="btn btn-primary"
           disabled={!canOpen}
-          onClick={() => {
-            if (!canOpen || phase.current !== "idle") return;
-            phase.current = "open";
-            onBusy(true);
-            try {
-              open();
-            } catch {
-              phase.current = "idle";
-              onBusy(false);
-              setFailure({ message: "Plaid Link couldn’t open. Please try again." });
-            }
-          }}
+          onClick={launch}
         >
           {!canOpen ? "Preparing Link…" : reconnectId ? "Reconnect with Plaid" : "Open Plaid Link"}
         </button>
       )}
-      {sandbox && !reconnectId && !saving && phase.current !== "submitted" && (
+      {sandbox && !resume && !reconnectId && !saving && phase.current !== "submitted" && (
         <div className="plaid-sandbox">
           <div>
             <strong>Tartan-Dominion Bank of Canada</strong>

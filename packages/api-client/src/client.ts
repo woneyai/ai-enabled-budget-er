@@ -521,17 +521,33 @@ export class WoneyClient {
 
   // --- bank connections ---
 
-  createConnection(householdId: string, loginId: string) {
+  createConnection(householdId: string, loginId: string, flinks?: { portalId: string; accountIds: string[] }) {
     return this.request<ConnectionResponse>(
       "POST",
       "/v1/connections/",
-      { household_id: householdId, login_id: loginId },
+      { household_id: householdId, login_id: loginId,
+        flinks_portal_id: flinks?.portalId, flinks_account_ids: flinks?.accountIds },
+      { auth: true },
+    );
+  }
+
+  getBankTarget(householdId: string) {
+    return this.request<{ target: string }>(
+      "GET", `/v1/connections/bank-target?household_id=${encodeURIComponent(householdId)}`,
+      undefined, { auth: true },
+    );
+  }
+
+  resumePlaidLink(householdId: string, attemptId: string, connectionId?: string) {
+    return this.request<{ link_token: string; update_mode?: boolean; attempt_id?: string | null }>(
+      "POST", "/v1/connections/plaid/link-resume",
+      { household_id: householdId, attempt_id: attemptId, connection_id: connectionId },
       { auth: true },
     );
   }
 
   createPlaidLinkToken(householdId: string, connectionId?: string) {
-    return this.request<{ link_token: string; update_mode?: boolean }>(
+    return this.request<{ link_token: string; update_mode?: boolean; attempt_id?: string | null }>(
       "POST",
       "/v1/connections/plaid/link-token",
       {
@@ -542,22 +558,27 @@ export class WoneyClient {
     );
   }
 
-  completePlaidReauth(connectionId: string) {
+  completePlaidReauth(connectionId: string, attemptId?: string) {
     return this.request<ConnectionResponse>(
       "POST",
       `/v1/connections/plaid/${connectionId}/reauth-complete`,
-      {},
+      { attempt_id: attemptId },
       { auth: true },
     );
   }
 
-  createPlaidConnection(householdId: string, publicToken: string, linkSessionId?: string) {
+  createPlaidConnection(
+    householdId: string, publicToken: string, linkSessionId?: string, attemptId?: string,
+    institutionId?: string,
+  ) {
     return this.request<ConnectionResponse>(
       "POST",
       "/v1/connections/plaid",
       {
         household_id: householdId,
         public_token: publicToken,
+        attempt_id: attemptId,
+        institution_id: institutionId,
         ...(linkSessionId ? { link_session_id: linkSessionId } : {}),
       },
       { auth: true },
@@ -631,7 +652,7 @@ export class WoneyClient {
   }
 
   createFlinksPortal(householdId: string, connectionId?: string) {
-    return this.request<{ portal_url: string | null }>(
+    return this.request<{ portal_url: string | null; portal_id?: string | null }>(
       "POST",
       "/v1/connections/flinks/portal",
       { household_id: householdId, connection_id: connectionId },

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import { Switch, Text, View } from "react-native";
-import { aiDisclosure, type UserResponse } from "@woney/api-client";
+import { aiDisclosure, type HouseholdResponse, type UserResponse } from "@woney/api-client";
 import { api } from "../api";
 import { VerificationSetup } from "./VerificationSetup";
 import { Action, Link, Notice, Page, ui } from "../components/Ledger";
@@ -44,8 +44,11 @@ export function useSuggestionMode() {
   return allowCloudAI(value?.current, value?.busy, value?.error) ? value?.current : undefined;
 }
 
-export function AccountScreen({ user, onChanged, onLogout, onConnect, onUpload }: {
+export function AccountScreen({ user, onChanged, onLogout, onConnect, onUpload,
+  choices, currentId, onSwitch, refreshing, refreshError, onRefresh }: {
   user: UserResponse; onChanged: (user: UserResponse) => void; onLogout: () => void; onConnect?: () => void; onUpload?: () => void;
+  choices: HouseholdResponse[]; currentId?: string; onSwitch: (id: string) => void;
+  refreshing: boolean; refreshError?: string; onRefresh: () => void;
 }) {
   const { current, update, busy, error, refresh } = useContext(Preference)!;
   return (
@@ -55,6 +58,16 @@ export function AccountScreen({ user, onChanged, onLogout, onConnect, onUpload }
         <Text style={ui.detail}>{user.email}</Text>
       </View>
       <VerificationSetup user={user} onChanged={onChanged} />
+      <View style={ui.form}>
+        <Text style={ui.heading} accessibilityRole="header">Household</Text>
+        <Text style={ui.detail}>{choices.find(item => item.id === currentId)?.name ?? "Choose a household"}</Text>
+        {choices.length > 1 && <Text style={ui.caption}>Switching opens Home and clears unsaved drafts. Each household keeps its own activity, plans and chats.</Text>}
+        {choices.filter(item => item.id !== currentId).map(item =>
+          <Action key={item.id} label={`Switch to ${item.name}`} secondary onPress={() => onSwitch(item.id)}
+            disabled={refreshing || !!refreshError} />)}
+        <Notice message={refreshError}/>
+        <Link label={refreshing ? "Checking households…" : "Refresh households"} disabled={refreshing} onPress={onRefresh}/>
+      </View>
       <Text style={ui.heading} accessibilityRole="header">Privacy</Text>
       <View style={ui.form}>
         <View style={ui.between}>
@@ -70,7 +83,11 @@ export function AccountScreen({ user, onChanged, onLogout, onConnect, onUpload }
           {busy ? "Checking settings…" : current?.enabled ? "AI assistance is on." : "AI assistance is off."}
         </Text>}
       </View>
-      {onConnect && <Action secondary label="Manage connections" onPress={onConnect} />}
+      {onConnect && <>
+        <Text style={ui.heading} accessibilityRole="header">Bank connections</Text>
+        <Text style={ui.detail}>Live bank history stays in your personal household. Disconnecting stops updates and keeps your past imports.</Text>
+        <Action secondary label="Manage connections" onPress={onConnect} />
+      </>}
       {onUpload && <Action secondary label="Statements" onPress={onUpload} />}
       <Link label="Sign out" onPress={onLogout} />
     </Page>

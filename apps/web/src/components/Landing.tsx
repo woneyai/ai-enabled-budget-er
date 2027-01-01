@@ -41,7 +41,7 @@ function sampleFlow(currency: string): SankeyResponse {
 
 const questions = [
   ["Who can use Woney?", "Anyone can explore the sample above. Sign-in is limited to existing testers while Woney is in private beta."],
-  ["Can I connect my bank?", "Live connections and personal uploads are paused. Testers can add six months of sample activity or select transactions from a sample statement."],
+  ["Can I connect my bank?", "Open Add an activity to see which methods are available to you. Test connections use simulated accounts only. You can also explore six months of sample activity."],
   ["Does Woney convert my US dollars?", "No. Canadian and US dollar balances are shown separately. Change the currency in Insights to review spending and income in that currency."],
   ["Can Woney trade or transfer money?", "Woney is for tracking and planning. Recording a goal contribution only updates your progress in Woney."],
 ];

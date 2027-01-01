@@ -5,7 +5,7 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
-import type { UserResponse, ViewSpec } from "@woney/api-client";
+import type { HouseholdResponse, UserResponse, ViewSpec } from "@woney/api-client";
 import { api, tokens } from "./src/api";
 import { KeychainUnavailable } from "./src/session";
 import { Icon, Link, Notice, ui, WarmHeader, Wordmark } from "./src/components/Ledger";
@@ -91,8 +91,24 @@ function ScreenRevision({ active, revision, children }: {
   return <Revision.Provider value={active ? revision : seen.current}>{children}</Revision.Provider>;
 }
 
-function SignedIn({ user, onChanged, onSignOut }: {
+type SignedInProps = {
   user: UserResponse; onChanged: (next: UserResponse) => void; onSignOut: () => void;
+};
+
+function SignedIn(props: SignedInProps) {
+  const households = useData(useCallback(() => api.listHouseholds(), []));
+  const [selected, setSelected] = useState<string>();
+  const started = useRef(false);
+  const household = selected ? households.data?.find(item => item.id === selected) : households.data?.[0];
+  // Remount every visited screen on switch so chats, balances and drafts cannot cross households.
+  return <HouseholdScreens key={household?.id ?? "none"} {...props}
+    started={started} households={households} household={household} onSwitch={setSelected} />;
+}
+
+function HouseholdScreens({ user, onChanged, onSignOut, households, household, onSwitch, started }: SignedInProps & {
+  households: ReturnType<typeof useData<HouseholdResponse[]>>;
+  started: { current: boolean };
+  household?: HouseholdResponse; onSwitch: (id: string) => void;
 }) {
   const [tab, setTab] = useState<Screen>("home");
   const [planTab, setPlanTab] = useState<"budget" | "goals">("budget");
@@ -104,8 +120,6 @@ function SignedIn({ user, onChanged, onSignOut }: {
   const [reauth, setReauth] = useState(false);
   const { width, fontScale } = useWindowDimensions();
   const sync = useAction();
-  const households = useData(useCallback(() => api.listHouseholds(), []));
-  const household = households.data?.[0];
   const invalidate = useCallback(() => setRevision((n) => n + 1), []);
 
   function open(next: Screen) {
@@ -154,12 +168,11 @@ function SignedIn({ user, onChanged, onSignOut }: {
     }, (err) => failure(err, "Couldn’t update your accounts. Earlier balances shown.", true));
   }
 
-  const started = useRef(false);
   useEffect(() => {
-    if (started.current || !user.mfa_enabled) return;
+    if (!household || started.current || !user.mfa_enabled) return;
     started.current = true;
     refreshBanks(true);
-  }, [user.mfa_enabled]);
+  }, [household, user.mfa_enabled, started]);
 
   const stackedTabs = width / fontScale < 310;
   return (
@@ -193,6 +206,8 @@ function SignedIn({ user, onChanged, onSignOut }: {
       </View>}
       <Revision.Provider value={revision}>
         {tab === "account" && <AccountScreen user={user} onChanged={onChanged} onLogout={onSignOut}
+          choices={households.data ?? []} currentId={household?.id} onSwitch={onSwitch}
+          refreshing={households.busy} refreshError={households.error} onRefresh={households.refresh}
           onConnect={household ? () => open("connect") : undefined}
           onUpload={household ? () => open("upload") : undefined} />}
         {household && visited.map((id) => (

@@ -1,6 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const origin = "https://toolbox-iframe.private.fin.ag";
+const privateOrigin = "https://fixture-ca-iframe.private.fin.ag";
+const portalId = "00000000-aaaa-4012-8aaa-000000000001";
+const accountId = "00000000-bbbb-4012-8bbb-000000000002";
 const portal = origin + "/v2/?demo=true&jsRedirect=true";
 const connect = "/connect?tab=flinks&household=sample";
 const banks = "/v1/connections/";
@@ -10,6 +13,9 @@ const loginId = "12345678-1234-1234-1234-123456789abc";
 async function fixtures(page: Page) {
   const state = {
     mfa: true,
+    origin,
+    portalId: null as string | null,
+    pendingProof: 0,
     mode: "test",
     status: "",
     afterImport: "pending",
@@ -20,7 +26,7 @@ async function fixtures(page: Page) {
   };
   const bank = () => ({
     id: "linked", provider: "flinks", institution_name: "Flinks Capital", household_id: "sample",
-    status: state.status, last_synced_at: null,
+    status: state.status, last_synced_at: null, bank_mode: state.mode,
   });
   await page.addInitScript(() => {
     if (location.hostname === "127.0.0.1") localStorage.setItem("woney.session", "1");
@@ -28,7 +34,7 @@ async function fixtures(page: Page) {
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin === origin && request.resourceType() === "document") {
+    if (url.origin === state.origin && request.resourceType() === "document") {
       state.opens++;
       return route.fulfill({ contentType: "text/html", body: "<main>Canadian fixture</main>" });
     }
@@ -39,17 +45,21 @@ async function fixtures(page: Page) {
     const post = request.method() === "POST";
     if (post && path.startsWith(banks)) state.posts.push({ path, body: request.postDataJSON() });
     switch (path) {
-      case "/healthz": return json({ flinks_mode: state.mode, flinks_connect_url: origin + "/v2/" });
+      case "/healthz": return json({ flinks_mode: state.mode, flinks_connect_url: state.origin + "/v2/" });
       case "/v1/users/me": return json({ id: "me", display_name: "Maple", email: "fixture@example.test", mfa_enabled: state.mfa });
       case "/v1/households/": return json([{ id: "sample" }]);
       case "/v1/categories/": return json([]);
       case "/v1/categories/icons": return json({ icons: [], colors: [] });
       case banks:
         if (!post) return json(state.status ? [bank()] : []);
+        if (state.pendingProof > 0) {
+          state.pendingProof--;
+          return json({ detail: "flinks_verification_pending" }, 409);
+        }
         if (state.saveError) return json({ detail: state.saveError }, 409);
         state.status = state.afterImport;
         return json(bank(), 201);
-      case banks + "flinks/portal": return json({ portal_url: state.portal });
+      case banks + "flinks/portal": return json({ portal_url: state.portal, portal_id: state.portalId });
       case banks + "linked/sync":
         state.status = "active";
         return json(bank());
@@ -62,6 +72,7 @@ async function fixtures(page: Page) {
   return state;
 }
 
+const agree = (page: Page) => page.getByRole("button", { name: "Agree and continue" }).click();
 const launch = (page: Page) => page.getByRole("button", { name: "Open test connection" });
 const widget = (page: Page) => page.frameLocator("iframe[title='Flinks bank connection']").locator("main");
 
@@ -79,6 +90,7 @@ test("Canadian bank links once via redirect URL and can be reviewed, refreshed a
   const state = await fixtures(page);
   await page.setViewportSize({ width: 360, height: 810 });
   await page.goto(connect);
+  if (state.mfa) await agree(page);
   await expect(page.getByRole("heading", { name: "Flinks Capital" })).toBeVisible();
   await launch(page).press("Enter");
   await expect(widget(page)).toBeVisible();
@@ -95,6 +107,7 @@ test("Canadian bank links once via redirect URL and can be reviewed, refreshed a
   await page.getByRole("button", { name: "Sync", exact: true }).click();
   await expect(page.locator(".status-pill")).toHaveText("active");
   await page.goto(connect);
+  if (state.mfa) await agree(page);
   await expect(launch(page)).toHaveCount(0);
   await page.getByRole("link", { name: "Review linked banks" }).click();
   await expect(page.locator(".status-pill")).toHaveText("active");
@@ -109,6 +122,7 @@ test("Canadian bank links once via redirect URL and can be reviewed, refreshed a
   await expect(page.locator(".status-pill")).toHaveText("disconnected");
   expect(state.posts.at(-1)).toEqual({ path: banks + "flinks/linked/disconnect", body: null });
   await page.goto(connect);
+  if (state.mfa) await agree(page);
   await expect(launch(page)).toBeEnabled();
 });
 
@@ -116,6 +130,7 @@ test("rejects a mismatched frame, supports expired sessions, refusal and volunta
   const state = await fixtures(page);
   state.portal = "https://other-iframe.private.fin.ag/v2/?demo=true";
   await page.goto(connect);
+  if (state.mfa) await agree(page);
   await launch(page).click();
   await expect(page.locator("main").getByRole("alert")).toContainText("couldn’t verify");
   expect(state.opens).toBe(0);
@@ -137,6 +152,7 @@ test("ignores unrelated messages and malformed IDs, protects provider errors, pr
   state.saveError = "SENSITIVE_FIXTURE";
   await page.setViewportSize({ width: 320, height: 700 });
   await page.goto(connect);
+  if (state.mfa) await agree(page);
   await launch(page).click();
   await expect(widget(page)).toBeVisible();
   await page.evaluate(({ origin, loginId }) => {
@@ -161,6 +177,7 @@ test("a returning bank reconnects the original link and cannot create a second o
   state.status = "reauth";
   await page.goto("/account#connections");
   await page.getByRole("link", { name: "Reconnect with Flinks" }).click();
+  await agree(page);
   await page.getByRole("button", { name: "Reconnect with Flinks" }).click();
   await send(page, { step: "REDIRECT", loginId });
   await expect(page).toHaveURL(/dashboard$/);
@@ -174,10 +191,12 @@ test("requires MFA and does not mix test and live environments", async ({ page }
   const state = await fixtures(page);
   state.mfa = false;
   await page.goto(connect);
+  if (state.mfa) await agree(page);
   await expect(page.getByRole("link", { name: /Turn on email verification/ })).toBeVisible();
   state.mfa = true;
   state.mode = "live";
   await page.reload();
+  await agree(page);
   await expect(page.getByText(/Flinks is unavailable/)).toBeVisible();
   await page.getByRole("link", { name: "Upload a PDF or CSV" }).click();
   await expect(page.getByLabel("Institution", { exact: true })).toBeVisible();
@@ -189,7 +208,9 @@ test("an errored test link is repaired in place without opening another frame wh
   state.status = "error";
   state.portal = null;
   await page.goto(connect);
+  if (state.mfa) await agree(page);
   await page.getByRole("link", { name: "Reconnect with Flinks" }).click();
+  await agree(page);
   await page.getByRole("button", { name: "Reconnect with Flinks" }).click();
   await expect(page).toHaveURL(/dashboard$/);
   expect(state.opens).toBe(0);
@@ -203,6 +224,7 @@ test("a concurrent link redirects the user to the existing account", async ({ pa
   const state = await fixtures(page);
   state.saveError = "flinks_duplicate";
   await page.goto(connect);
+  if (state.mfa) await agree(page);
   await launch(page).evaluate((button: HTMLButtonElement) => {
     button.click();
     button.click();
@@ -212,4 +234,40 @@ test("a concurrent link redirects the user to the existing account", async ({ pa
   await expect(page.getByRole("link", { name: "Review linked banks" })).toHaveAttribute("href", "/account#connections");
   expect(state.opens).toBe(1);
   expect(state.posts).toHaveLength(2);
+});
+
+test("private Connect confirms selected accounts before importing and explains removal", async ({ page }) => {
+  const state = await fixtures(page);
+  Object.assign(state, {
+    mode: "live", origin: privateOrigin, portalId, pendingProof: 1,
+    portal: privateOrigin + "/v2/?accountSelectorEnable=true&tag=" + portalId,
+  });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto(connect);
+  await expect(page.getByRole("heading", { name: "Connect with Flinks" })).toBeVisible();
+  expect(state.posts).toHaveLength(0);
+  await agree(page);
+  const launchLive = page.getByRole("button", { name: "Continue to Flinks" });
+  await launchLive.press("Enter");
+  await send(page, { step: "REDIRECT", loginId });
+  await expect(page.locator("main").getByRole("alert")).toContainText("didn’t confirm your selection");
+  await launchLive.click();
+  await send(page, { step: "ACCOUNT_SELECTED", accountId: [accountId] },
+    { step: "REDIRECT", loginId, accountId: [portalId] });
+  await expect(launchLive).toBeEnabled();
+  expect(state.posts.filter((p) => p.path === banks)).toHaveLength(0);
+  await launchLive.click();
+  const redirect = { step: "REDIRECT", url: `https://example.org/?loginId=${loginId}&accountId=${accountId}` };
+  await send(page, { step: "ACCOUNT_SELECTED", accountId: [accountId] }, redirect, redirect);
+  await expect(page.getByText("Waiting for Flinks to confirm your selected accounts…")).toBeVisible();
+  await expect(page).toHaveURL(/account#connections$/);
+  const post = { path: banks, body: {
+    household_id: "sample", login_id: loginId, flinks_portal_id: portalId, flinks_account_ids: [accountId],
+  }};
+  expect(state.posts.filter((p) => p.path === banks)).toEqual([post, post]);
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(page.getByText(/delete this login and its associated data at Flinks/)).toBeVisible();
+  await fits(page);
+  await page.getByRole("button", { name: "Confirm disconnect" }).click();
+  await expect(page.locator(".status-pill")).toHaveText("disconnected");
 });

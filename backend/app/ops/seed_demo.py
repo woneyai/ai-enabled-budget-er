@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.connections import service as connections_service
 from app.connections.demo_seed import DemoSeedProvider
 from app.connections.models import BankConnection
+from app.connections.ownership import require_sample_household
 from app.households.models import HouseholdMember
 from app.users.models import User
 
@@ -47,6 +48,7 @@ async def seed_demo_history(db: AsyncSession, body: SeedDemoRequest) -> SeedDemo
         raise LookupError("User has no household")
 
     household_id = member.household_id
+    await require_sample_household(db, household_id)
     login_id = f"demo-seed:scotia:{body.days}"
 
     if body.replace_existing_demo:
@@ -54,16 +56,18 @@ async def seed_demo_history(db: AsyncSession, body: SeedDemoRequest) -> SeedDemo
             await db.execute(
                 select(BankConnection).where(
                     BankConnection.household_id == household_id,
-                    BankConnection.institution_name.ilike("%Demo%"),
+                    BankConnection.provider == "demo",
                 )
             )
         ).scalars().all()
         for conn in existing:
             await db.delete(conn)
-        await db.commit()
+        await db.flush()
 
     provider = DemoSeedProvider()
-    connection = await connections_service.create_connection(db, household_id, login_id)
+    connection = await connections_service.create_connection(
+        db, household_id, login_id, provider="demo", commit=False,
+    )
     connection = await connections_service.sync_connection(db, connection, provider)
 
     from app.connections.models import Account, Transaction
