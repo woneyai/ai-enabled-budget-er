@@ -34,6 +34,7 @@ def bank(monkeypatch):
             state["sample"] += 1
             return {"public_token": "public-sample"}
         if path == "/link/token/create":
+            state["redirect"] = body.get("redirect_uri")
             state["update"] = "access_token" in body
             return {"link_token": "link-fixture"}
         if path == "/item/public_token/exchange":
@@ -130,3 +131,60 @@ async def test_canadian_fixture_permissions_and_income(client, register_payload,
     assert (await client.post(path, headers=headers, json=data)).status_code == 403
     assert (await client.post(f"{LINK}/{cid}/disconnect", headers=headers)).status_code == 403
     assert not bank["removed"]
+
+
+async def test_beta_consent_callback_and_kill_switch(client, register_payload, monkeypatch, bank):
+    """Production contract with a local provider double. No real account or API key."""
+    _, headers, data = await owner(client, register_payload)
+    _, other, second = await owner(client, dict(register_payload, email="maple@example.org"))
+    settings = get_settings()
+    redirect = "https://woneyai.vercel.app/connect/plaid/return"
+    for key, value in dict(
+        beta_mode=True, plaid_env="production", public_app_url="https://woneyai.vercel.app",
+        plaid_webhook_url="https://api.example.org/v1/connections/plaid/webhook",
+        plaid_redirect_uri=redirect,
+    ).items():
+        monkeypatch.setattr(settings, key, value)
+    start, resume = LINK + "/link-token", LINK + "/link-resume"
+    assert (await client.post(start, headers=headers, json=data)).status_code == 403
+    monkeypatch.setattr(settings, "plaid_rollout", "live")
+    status = (await client.get("/healthz")).json()
+    assert status["private_beta"] and not status["email_signup_available"]
+    assert status["bank_linking_enabled"] and status["plaid_mode"] == "live"
+    assert status["flinks_mode"] == "disabled"
+    assert (await client.post(BASE + "/flinks/portal", headers=headers, json=data)).status_code == 403
+    assert (await client.post(BASE + "/", headers=headers, json=dict(**data, login_id="unverified"))).status_code == 403
+    assert (await client.post(LINK + "/sandbox", headers=headers, json=data)).status_code == 404
+    target = await client.get(BASE + "/bank-target", headers=headers, params=data)
+    assert len(target.json()["target"]) == 64 and "no-store" in target.headers["cache-control"]
+    assert (await client.get(BASE + "/bank-target", headers=other, params=data)).status_code == 404
+    link = (await client.post(start, headers=headers, json=data)).json()
+    assert bank["redirect"] == redirect and link["attempt_id"]
+    attempt = dict(**data, attempt_id=link["attempt_id"])
+    returning = await client.post(resume, headers=headers, json=attempt)
+    assert "no-store" in returning.headers["cache-control"] and returning.json() == link
+    different = dict(**second, attempt_id=link["attempt_id"])
+    assert (await client.post(resume, headers=other, json=different)).status_code == 409
+    assert (await client.post(LINK, headers=other, json=dict(**different, public_token="fixture-link"))).status_code == 409
+    assert (await client.post(LINK, headers=headers, json=dict(**data, public_token="fixture-link"))).status_code == 409
+    invalid = await client.post(LINK, headers=headers, json=dict(**attempt, public_token="short"))
+    assert invalid.status_code == 422 and "short" not in invalid.text
+    created = await client.post(LINK, headers=headers, json=dict(**attempt, public_token="fixture-link"))
+    assert created.status_code == 201 and created.json()["bank_mode"] == "live"
+    assert created.json()["status"] == "active"
+    assert (await client.post(resume, headers=headers, json=attempt)).status_code == 409
+    cid = created.json()["id"]
+    reconnect = dict(**data, connection_id=cid)
+    update = (await client.post(start, headers=headers, json=reconnect)).json()
+    assert bank["update"] and bank["redirect"] == redirect and update["attempt_id"]
+    repair = dict(**reconnect, attempt_id=update["attempt_id"])
+    assert (await client.post(resume, headers=headers, json=repair)).json() == update
+    assert (await client.post(resume, headers=headers, json=dict(**data, attempt_id=update["attempt_id"]))).status_code == 409
+    complete = LINK + "/" + cid + "/reauth-complete"
+    assert (await client.post(complete, headers=headers)).status_code == 409
+    assert (await client.post(complete, headers=headers, json={"attempt_id": update["attempt_id"]})).status_code == 200
+    assert (await client.post(resume, headers=headers, json=repair)).status_code == 409
+    monkeypatch.setattr(settings, "plaid_rollout", "disabled")
+    assert (await client.post(f"{BASE}/{cid}/sync", headers=headers)).status_code == 403
+    assert (await client.post(f"{LINK}/{cid}/disconnect", headers=headers)).json()["status"] == "disconnected"
+    assert len(bank["removed"]) == 1
