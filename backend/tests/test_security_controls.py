@@ -15,6 +15,15 @@ async def test_healthz_sets_security_headers(client):
     assert "frame-ancestors" in (resp.headers.get("content-security-policy") or "")
 
 
+async def test_private_api_responses_default_to_no_store(client, register_payload):
+    tokens = await register_and_login(client, register_payload)
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+    for auth, expected in [({}, 401), (headers, 200)]:
+        resp = await client.get("/v1/users/me", headers=auth)
+        assert resp.status_code == expected
+        assert "no-store" in resp.headers["cache-control"]
+
+
 async def test_login_rate_limited(client, register_payload):
     reset_rate_limits_for_tests()
     await register_and_login(client, register_payload)

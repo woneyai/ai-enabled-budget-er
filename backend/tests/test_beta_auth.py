@@ -386,7 +386,7 @@ async def test_google_link_rolls_back_if_session_cannot_be_created(
     sent = production_mail(monkeypatch)
     pending = (await submit(client, sign_google(await nonce(client)))).json()
 
-    async def unavailable(*_):
+    async def unavailable(*_, **_kwargs):
         raise HTTPException(503, "Unavailable")
 
     monkeypatch.setattr("app.auth.service.issue_token_pair", unavailable)
