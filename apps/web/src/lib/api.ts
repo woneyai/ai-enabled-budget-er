@@ -4,6 +4,7 @@ import { WoneyClient, type TokenPair, type TokenStorage } from "@woney/api-clien
 
 const ACCESS_KEY = "woney.access";
 const SESSION_FLAG = "woney.session";
+const HOUSEHOLD_KEY = "woney.activeHousehold";
 /** @deprecated cleared on set/clear — refresh lives in HttpOnly cookie only */
 const REFRESH_KEY = "woney.refresh";
 const LEGACY_ACCESS_KEY = "ledger.access";
@@ -32,6 +33,7 @@ class BrowserTokenStorage implements TokenStorage {
     localStorage.removeItem(LEGACY_REFRESH_KEY);
   }
   clear() {
+    sessionStorage.removeItem(HOUSEHOLD_KEY);
     sessionStorage.removeItem(ACCESS_KEY);
     sessionStorage.removeItem(LEGACY_ACCESS_KEY);
     localStorage.removeItem(SESSION_FLAG);
@@ -42,7 +44,30 @@ class BrowserTokenStorage implements TokenStorage {
 
 const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
-export const api = new WoneyClient(baseUrl, new BrowserTokenStorage(), { cookieSession: true });
+class BrowserClient extends WoneyClient {
+  // All screens read the first household. Move the active one there only after
+  // membership is confirmed by this request. Never mutate the coalesced result.
+  override async listHouseholds() {
+    const rows = await super.listHouseholds();
+    const selected = sessionStorage.getItem(HOUSEHOLD_KEY);
+    if (!selected || rows[0]?.id === selected) return rows;
+    const active = rows.find(row => row.id === selected);
+    if (!active) {
+      sessionStorage.removeItem(HOUSEHOLD_KEY);
+      return rows;
+    }
+    return [active, ...rows.filter(row => row.id !== selected)];
+  }
+}
+
+/** Reset the entire page, including outstanding views and their in-memory results. */
+export function switchHousehold(id: string, destination: "connect" | "current") {
+  sessionStorage.setItem(HOUSEHOLD_KEY, id);
+  if (destination === "current") window.location.reload();
+  else window.location.replace("/connect");
+}
+
+export const api = new BrowserClient(baseUrl, new BrowserTokenStorage(), { cookieSession: true });
 
 export function hasSession(): boolean {
   if (typeof window === "undefined") return false;
