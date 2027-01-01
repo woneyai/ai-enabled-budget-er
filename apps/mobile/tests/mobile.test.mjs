@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { bankVisitResult } from "../src/mobile.ts";
+import { bankVisitPath, canLinkBank } from "../../../packages/api-client/src/bankAccess.ts";
 import "../../../packages/api-client/tests/budgetDraft.test.mjs";
 import { allowCloudAI, bankSyncLabel, canManageBank, manageBanksUrl, cashReportRows, connectUrl, dayLabel, flowCurrencies, initialRowSelection, isInvestment, monthlyTargets, outdated, statementType, syncedAt, validGoalAmount } from "../src/mobile.ts";
 import { analyzeView, assistantReportPrompt, defaultView, parseViewPrompt } from "../../../packages/api-client/src/explore.ts";
@@ -20,6 +22,46 @@ function device(entries = {}) {
   const launch = (base = "https://woney-api.onrender.com") => new SecureTokenStorage(vault, base);
   return { items, vault, launch };
 }
+
+test("private beta gates each bank independently of registration and statement uploads", () => {
+  const beta = {private_beta: true, plaid_mode: "test", flinks_mode: "disabled"};
+  assert.equal(canLinkBank(beta, "plaid"), false);
+  assert.equal(canLinkBank({...beta, bank_linking_enabled: false}, "plaid"), false);
+  const open = {...beta, bank_linking_enabled: true};
+  assert.equal(canLinkBank(open, "plaid"), true);
+  assert.equal(canLinkBank(open, "flinks"), false);
+  assert.equal(canLinkBank({...open, flinks_mode: "live"}, "flinks"), true);
+  assert.equal(canLinkBank({...open, plaid_mode: "configured"}, "plaid"), false);
+  assert.equal(canLinkBank(null, "plaid"), false);
+  assert.equal(canLinkBank({...open, snaptrade_mode: "live"}, "snaptrade"), false);
+});
+
+test("mobile browser visit pins the user and household in a noncredential fragment", () => {
+  const target = "a".repeat(64);
+  for (const method of ["plaid", "flinks", "brokerages", "manage"]) {
+    const path = bankVisitPath(method, target);
+    const url = new URL(path, "https://woneyai.vercel.app");
+    assert.equal(url.pathname, method === "manage" ? "/account" : "/connect");
+    assert.equal(url.searchParams.get("mobile"), "1");
+    assert.equal(url.searchParams.get("tab"), method === "manage" ? null : method);
+    assert.equal(url.hash, "#target=" + target);
+    assert.ok(!url.search.includes(target));
+  }
+  assert.throws(() => bankVisitPath("plaid", ""));
+  assert.throws(() => bankVisitPath("flinks", target + "&name=private"));
+  assert.throws(() => bankVisitPath("https://elsewhere.test/", target));
+});
+
+test("a browser return requires a confirmed, relevant active connection to show accounts", () => {
+  const bank = {id: "linked", provider: "plaid", status: "active"};
+  const visit = {method: "plaid", before: [bank]};
+  assert.equal(bankVisitResult(visit, [bank]).active, false);
+  assert.equal(bankVisitResult(visit, [{ ...bank, provider: "flinks" }]).active, false);
+  assert.equal(bankVisitResult(visit, [{ ...bank, status: "pending" }]).active, false);
+  assert.equal(bankVisitResult(visit, [{ ...bank, status: "disconnected" }]).active, false);
+  assert.equal(bankVisitResult(visit, [bank, { ...bank, id: "added" }]).active, true);
+  assert.equal(bankVisitResult({method: "manage", before: [{ ...bank, status: "reauth" }]}, [bank]).active, true);
+});
 const mobilePair = { access_token: "in-memory", refresh_token: "rotated" };
 
 test("launch reads only the saved refresh credential and persists its replacement", () => {
