@@ -53,10 +53,11 @@ def assert_password_strength(password: str) -> None:
         )
 
 
-def create_access_token(user_id: uuid.UUID) -> str:
+def create_access_token(user_id: uuid.UUID, *, session_id: uuid.UUID) -> str:
     settings = get_settings()
     payload = {
         "sub": str(user_id),
+        "sid": str(session_id),
         "type": ACCESS_TOKEN,
         "exp": datetime.now(UTC) + timedelta(minutes=settings.access_token_minutes),
     }
@@ -91,17 +92,19 @@ def decode_mfa_challenge(token: str) -> tuple[uuid.UUID, uuid.UUID] | None:
     return None
 
 
-def decode_token(token: str, expected_type: str) -> uuid.UUID | None:
+def decode_access_identity(token: str) -> tuple[uuid.UUID, uuid.UUID | None] | None:
+    """Pre-migration access tokens remain usable for ordinary requests until expiry."""
     settings = get_settings()
     try:
-        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
-    except jwt.PyJWTError:
-        return None
-    if payload.get("type") != expected_type:
-        return None
-    try:
-        return uuid.UUID(payload["sub"])
-    except (KeyError, ValueError):
+        payload = jwt.decode(
+            token, settings.jwt_secret, algorithms=[settings.jwt_algorithm],
+            options={"require": ["sub", "exp"]},
+        )
+        if payload.get("type") != ACCESS_TOKEN:
+            return None
+        sid = uuid.UUID(payload["sid"]) if "sid" in payload else None
+        return uuid.UUID(payload["sub"]), sid
+    except (jwt.PyJWTError, AttributeError, TypeError, ValueError):
         return None
 
 
