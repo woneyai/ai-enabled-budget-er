@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { assistantReportPrompt, defaultView, parseViewPrompt } from "../../../packages/api-client/src/explore.ts";
 import {
   aiDisclosure, chatError, conversationDisclosure, conversationLimit, conversationPrompts,
-  researchPrompts, researchSources, splitReply,
+  automaticChat, researchSources, splitReply,
 } from "../../../packages/api-client/src/assistant.ts";
 
-test("both chat modes keep wealth benchmarks out of transaction reports", () => {
+test("wealth, salary and peer benchmarks stay out of transaction reports", () => {
   for (const chat of [false, true]) {
     for (const question of [
       "How does my net worth compare to other people my age?",
@@ -15,6 +15,9 @@ test("both chat modes keep wealth benchmarks out of transaction reports", () => 
       "Compare that to people my age", "How does that compare to the median?",
       "What about vs the typical Canadian?", "How does mine compare to the national average?",
       "Show a chart of median net worth by age group",
+      "Compare my salary to the median in Vancouver",
+      "Show me a table of wages by month", "Show a chart of my percentile",
+      "What about salaries?", "My salary vs last year",
     ]) assert.equal(assistantReportPrompt(question, chat), undefined, question);
     for (const question of [
       "Show Uber Eats vs other restaurants as a bar chart",
@@ -22,6 +25,8 @@ test("both chat modes keep wealth benchmarks out of transaction reports", () => 
       "Show a graph of “Net Worth” vs groceries last month",
     ]) assert.equal(assistantReportPrompt(question, chat), question);
   }
+  assert.equal(assistantReportPrompt("Show that as a chart", true, "peer_comparison"), undefined);
+  assert.equal(assistantReportPrompt("Show my spending as a chart", true, "peer_comparison"), "Show my spending as a chart");
   for (const question of ["Compare January with February", "Groceries vs dining",
     "Compare my average spending by month", "Compare Amazon to average grocery costs last month"]) {
     assert.equal(assistantReportPrompt(question), question);
@@ -54,15 +59,19 @@ test("conversational follow-ups stay in the chat unless a visual is requested", 
   assert.equal(assistantReportPrompt("Uber Eats vs other restaurants"), "Uber Eats vs other restaurants");
 });
 
-test("the optional mode has its own disclosure, error recovery and multi-paragraph replies", () => {
+test("automatic chat requires active generated chat consent and discloses how replies work", () => {
   const mode = { enabled: true, available: true, provider: "openai", generated_chat: true };
-  assert.match(aiDisclosure(mode), /conversational chat/i);
+  assert.equal(automaticChat(mode), true);
+  for (const override of [{ enabled: false }, { available: false }, { generated_chat: false }, { provider: "presets" }]) {
+    assert.equal(automaticChat({ ...mode, ...override }), false);
+  }
+  assert.equal(automaticChat(undefined), false);
+  assert.match(aiDisclosure(mode), /recent/i);
+  assert.match(aiDisclosure(mode), /never your wording or records/i);
+  assert.match(conversationDisclosure, /calculates privately/i);
   assert.match(conversationDisclosure, /OpenAI/);
   assert.match(conversationDisclosure, /filtered/i);
-  assert.match(conversationDisclosure, /recent/i);
-  assert.match(conversationDisclosure, /fixed list of public topics/i);
-  assert.match(conversationDisclosure, /never your wording or records/i);
-  assert.match(conversationDisclosure, /\$25/);
+  assert.match(conversationDisclosure, /searches the web using only public topics/i);
   assert.equal(conversationLimit, 1200);
   const error = code => chatError({ data: { detail: { code, message: "hidden" } } });
   assert.match(error("AI_UNSAFE_REQUEST"), /private details|passwords/i);
@@ -79,14 +88,14 @@ test("the optional mode has its own disclosure, error recovery and multi-paragra
 
 test("web research keeps public comparisons in chat and deliberate activity charts local", () => {
   for (const question of [
-    ...researchPrompts.slice(0, 2), "How does that compare to my peers?",
+    conversationPrompts[1], "How does that compare to my peers?",
     "Show me the latest Bank of Canada report", "Show a table of official rates by month",
     "Search for a report on rent in Toronto", "Compare TFSA vs RRSP",
-  ]) assert.equal(assistantReportPrompt(question, true, true), undefined, question);
+  ]) assert.equal(assistantReportPrompt(question, true), undefined, question);
   for (const question of [
-    researchPrompts[2], "Show my spending as a pie chart", "List my transactions",
+    conversationPrompts[2], "Show my spending as a pie chart", "List my transactions",
     "Show a chart of my spending on public transit",
-  ]) assert.equal(assistantReportPrompt(question, true, true), question);
+  ]) assert.equal(assistantReportPrompt(question, true), question);
 });
 
 test("only numbered HTTPS citations in assistant research can open approved sources", () => {
@@ -96,6 +105,8 @@ test("only numbered HTTPS citations in assistant research can open approved sour
   const reply = { role: "assistant", tool_name: "web_research", content };
   const source = { href, text: "[1]", label: "Source 1 on www150.statcan.gc.ca" };
   assert.deepEqual(researchSources(reply), ["This is public ", source, ".\n\nSources\n", source, " Statistics Canada"]);
+  assert.deepEqual(researchSources({ ...reply, tool_name: "peer_comparison" }), researchSources(reply));
+  assert.equal(researchSources({ ...reply, role: "user", tool_name: "peer_comparison" }), undefined);
   assert.equal(researchSources({ ...reply, role: "user" }), undefined);
   assert.equal(researchSources({ ...reply, tool_name: "ai_conversation" }), undefined);
   assert.equal(researchSources({ ...reply, content: "[Visit](" + href + ")" }), undefined);

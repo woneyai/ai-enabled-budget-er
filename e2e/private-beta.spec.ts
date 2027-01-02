@@ -185,7 +185,7 @@ test("generated chat requires consent and preserves drafts on 429 and 503 withou
   await expect(draft).toBeEmpty();
   expect(state.writes.slice(1)).toEqual([
     { path: "/v1/assistant/conversations", body: { household_id: household } },
-    ...Array(4).fill({ path: "/v1/assistant/conversations/chat/messages", body: { message: question } }),
+    ...Array(4).fill({ path: "/v1/assistant/conversations/chat/messages", body: { message: question, automatic: true } }),
   ]);
   expect(state.blocked).toEqual([]);
   expect(state.errors).toEqual([]);

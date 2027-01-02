@@ -6,20 +6,17 @@ export const chatPeriods = [7, 30, 90, 365] as const;
 export const chatCharts = { bar: "Bar", pie: "Pie", line: "Timeline", sankey: "Sankey", list: "List" };
 export const initialChatMemory: ChatMemory = { currency: "CAD", days: 30, chart: "bar" };
 
-// Opt-in is held by the current Assistant screen, never in device storage.
-export type ChatMode = "choose" | "conversation" | "research" | "summary";
-export const conversationDisclosure = "Chat shares filtered messages and up to four recent exchanges with OpenAI. Context can identify you. Web research adds searches from a fixed list of public topics, never your wording or records. Verify sources. Shared AI limit $25.";
+export function automaticChat(settings?: AISettings) {
+  return !!(settings?.enabled && settings.available && settings.generated_chat && settings.provider === "openai");
+}
+
+export const conversationDisclosure = "Woney calculates privately. When needed, it shares filtered chat with OpenAI and searches the web using only public topics. Keep secrets out of chat.";
 export const conversationLimit = 1200;
 export const conversationLengthError = "Shorten your message to 1,200 characters or send it in parts.";
 export const conversationPrompts = [
   "I’m thinking about moving out. Where should I start?",
-  "Walk me through my spending one step at a time.",
-  "Show me a Sankey diagram of my cash flow this month.",
-];
-export const researchPrompts = [
   "What is the current Bank of Canada policy rate?",
-  "What is the annual TFSA contribution limit in Canada?",
-  conversationPrompts[2],
+  "Show me a Sankey diagram of my cash flow this month.",
 ];
 
 const researchDomains = [
@@ -31,7 +28,7 @@ const researchDomains = [
 // Only numbered source markers in verified research responses become links.
 // Validate the literal authority before any browser or native URL normalization.
 export function researchSources(message: MessageResponse) {
-  if (message.role !== "assistant" || message.tool_name !== "web_research") return;
+  if (message.role !== "assistant" || (message.tool_name !== "web_research" && message.tool_name !== "peer_comparison")) return;
   const parts: (string | { text: string; href: string; label: string })[] = [];
   let start = 0;
   for (const match of message.content.matchAll(/\[([1-9]\d?)\]\((https:\/\/[^\s()]+)\)/g)) {
@@ -66,7 +63,7 @@ export function aiProviderName(settings?: AISettings) {
 
 export function aiDisclosure(settings?: AISettings) {
   if (settings?.generated_chat) return settings.available
-    ? "OpenAI writes replies from summaries and placeholders. Conversational chat and web research also share filtered messages and replies. Context may identify you. Searches use only fixed public topics. Keep secrets out of chat."
+    ? "OpenAI writes replies using filtered messages and up to four recent exchanges in this chat. Context can identify you. Woney searches only fixed public topics, never your wording or records. Keep secrets out of chat."
     : "AI chat is unavailable. You can still use charts, filters and reports.";
   if (settings?.provider === "presets")
     return "Woney uses saved GPT suggestions for charts, categories and next steps. No data goes to an external model.";
@@ -139,12 +136,12 @@ export function chatError(error: unknown): string | undefined {
     case "AI_BUDGET_EXHAUSTED": return "Woney’s shared AI allowance is used up. You can still explore reports and filters.";
     case "AI_LIMIT_REACHED": return "The assistant has reached its request limit. Try again later.";
     case "AI_DAILY_LIMIT": return "You’ve reached your daily AI limit across all chats. Try again after midnight UTC or use a report.";
-    case "AI_RESEARCH_LIMIT": return "You’ve reached the daily web research limit. Try again after midnight UTC or switch to conversational chat.";
-    case "AI_RESEARCH_UNAVAILABLE": return "Woney couldn’t find verified sources. Try again later or switch to conversational chat.";
+    case "AI_RESEARCH_LIMIT": return "You’ve reached the daily web research limit. Try again after midnight UTC. You can still ask about your spending.";
+    case "AI_RESEARCH_UNAVAILABLE": return "Woney couldn’t find verified sources. Try a more specific question or check again later.";
     case "AI_RESEARCH_NEEDS_DETAIL": return "Ask about one public topic, such as Canadian interest rates. Leave out personal details.";
     case "AI_UNAVAILABLE": return "Woney couldn’t get a verified reply from OpenAI. Try again later or use a report.";
     case "AI_NO_DATA": return "No matching records were found. Try another date range or load sample activity.";
-    case "AI_NEEDS_DETAIL": return "Try a more specific question or choose conversational chat for a follow-up.";
+    case "AI_NEEDS_DETAIL": return "Add a little more detail, such as the date range or the category you mean.";
     default: return undefined;
   }
 }

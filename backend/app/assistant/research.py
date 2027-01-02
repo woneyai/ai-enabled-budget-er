@@ -283,6 +283,12 @@ async def research_if_needed(db: AsyncSession, convo: Conversation, text: str) -
         if _REQUIRES_WEB.search(question):
             raise failure("AI_RESEARCH_NEEDS_DETAIL", 422)
         return None  # Regular money chat has no search tool or public transcript.
+    return await search_topic(db, convo, question, topic, first=not recent)
+
+
+async def search_topic(
+    db: AsyncSession, convo: Conversation, question: str, topic: str, *, first: bool,
+) -> Message:
     _limit(convo.user_id)
     await db.commit()
     result = await _public_answer(db, convo, topic)
@@ -290,6 +296,6 @@ async def research_if_needed(db: AsyncSession, convo: Conversation, text: str) -
     if await get_conversation_for_user(db, convo.id, convo.user_id) is None:
         raise failure("AI_CONSENT_REQUIRED", 409)
     result += await _private_context(db, convo, topic, question)
-    if not recent and convo.title == "Chat":
+    if first and convo.title == "Chat":
         convo.title = topic[:115]
     return await _store_turn(db, convo, question, result, "web_research")
