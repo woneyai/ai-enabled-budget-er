@@ -198,6 +198,11 @@ export function chatReportDefaults(memory?: import("./types").ChatMemory | null)
 /** Interactive reports open outside saved conversations on both clients. */
 export function assistantReportPrompt(text: string, conversational = false) {
   const command = text.replace(/["“][^"”]+["”]/g, " ");
+  // A transaction chart cannot answer wealth or peer comparisons. Keep these
+  // in the same chat even when a follow-up only says “vs the median?”.
+  const peers = /\b(?:net[\s-]*worth|wealth|peers|(?:my|our|same|their) age|age (?:group|band)|people (?:aged?|like me)|other canadians)\b/i;
+  const benchmark = /\b(?:vs\.?|versus|against|to|with)\s+(?:the\s+)?(?:(?:national|canadian)\s+)?(?:median|typical|average)\b(?=\s*(?:[.?!,]|$)|\s+(?:canadians?|family|household|person|in canada)\b)/i;
+  if (peers.test(command) || benchmark.test(command)) return;
   // In a conversation, comparisons, trends and mentions of a chart can be
   // questions about a decision. Only a request to display a view opens it.
   if (conversational) {
