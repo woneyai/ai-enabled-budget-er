@@ -194,53 +194,13 @@
   resize: none;
 }
 .composer .actions { color: var(--muted); font-size: .8rem; flex-wrap: wrap; }
-.chatChoice {
+.disclosure {
+  padding: 8px 10px 10px;
   border-bottom: 1px solid var(--border);
-  padding: 10px 8px 2px;
-}
-.chatChoice p {
   font-size: .86rem;
   line-height: 1.5;
   color: var(--muted);
   margin: 0;
-  max-width: 78ch;
-  max-height: max(110px, 20dvh);
-  overflow: auto;
-}
-.chatChoice div {
-  display: flex;
-  justify-content: flex-start;
-  gap: 16px;
-  margin-top: 4px;
-}
-.bottom .note {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  column-gap: 16px;
-}
-.chatChoice button, .note button {
-  min-height: 44px;
-  padding: 0;
-  text-align: left;
-  line-height: 1.35;
-  background: transparent;
-  border: 0;
-  color: var(--positive);
-  font-size: .85rem;
-  font-weight: 700;
-}
-.chatChoice button:last-child { color: var(--muted); font-weight: 550; }
-.chatChoice button:hover, .note button:hover { text-decoration: underline; }
-.note button::after {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin: 0 3px 3px 8px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(45deg);
 }
 .actions select { padding: 0 8px; width: auto; min-height: 44px; font-size: .85rem; background: none; color: var(--text); border: 0; }
 .actions select option { background: var(--surface); }
@@ -263,7 +223,7 @@
   background: var(--accent); color: var(--accent-contrast);
   margin-left: auto; border-radius: 100px; justify-content: center; padding-inline: 12px;
 }
-.bottom .note { justify-content: center; text-align: center; color: var(--muted); font-size: .78rem; line-height: 1.45; margin: 6px 0 0; }
+.bottom .note { text-align: center; color: var(--muted); font-size: .78rem; line-height: 1.45; margin: 6px 0 0; }
 .issue { flex-wrap: wrap; font-size: .9rem; padding: 8px; color: var(--danger); justify-content: space-between; }
 .modal {
   border: 1px solid var(--border); background: var(--surface); color: var(--ink);
@@ -295,9 +255,6 @@
   .thread { padding-inline: 0; }
 }
 @media (max-width: 560px) {
-  .chatChoice { padding-inline: 2px; }
-  .chatChoice div { gap: 0 8px; justify-content: space-around; flex-wrap: wrap; }
-  .chatChoice button { text-align: center; text-wrap: balance; overflow-wrap: normal; word-break: normal; }
   .workspace { height: max(455px, calc(100dvh - 202px)); }
   .thread :global(.attachment-view) { padding: 10px; }
   .heading { gap: 4px; }
@@ -306,8 +263,4 @@
   .question, .answer { max-width: 96%; }
   .welcome { gap: 10px; padding: 14px 0; }
   .modal { padding: 16px; }
-}
-@media (max-width: 450px) {
-  .chatChoice button span { display: none; }
-  .chatChoice button { flex: 1 0 min-content; }
 }
