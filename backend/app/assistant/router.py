@@ -223,7 +223,10 @@ class ConversationResponse(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     message: str = Field(min_length=1, max_length=4000)
+    # Old clients and summary requests never send their wording to a model.
+    conversational: StrictBool = False
 
 
 class MessageResponse(BaseModel):
@@ -306,6 +309,10 @@ async def send_message(body: ChatRequest, convo: OwnedConversation, db: DbDep):
     if not body.message.strip():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a question.")
     try:
+        if body.conversational:
+            from app.assistant.conversation import converse
+
+            return await converse(db, convo, body.message.strip())
         return await service.chat(db, convo, body.message.strip())
     except HTTPException:
         raise

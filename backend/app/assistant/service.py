@@ -211,9 +211,11 @@ async def _legacy_chat(db: AsyncSession, conversation: Conversation, question: s
 
 
 async def _store_turn(
-    db: AsyncSession, conversation: Conversation, question: str, reply: str, source: str | None
+    db: AsyncSession, conversation: Conversation, question: str, reply: str, source: str | None,
+    *, context: str | None = None,
 ) -> Message:
-    db.add(Message(conversation_id=conversation.id, role="user", content=question))
+    db.add(Message(conversation_id=conversation.id, role="user", content=question,
+                   tool_name="conversation_prompt" if context is not None else None))
     await db.flush()
     assistant = Message(
         conversation_id=conversation.id, role="assistant", content=reply,
@@ -221,6 +223,10 @@ async def _store_turn(
     )
     conversation.updated_at = utcnow()
     db.add(assistant)
+    if context is not None:
+        # The template is filtered before inserting the household's local facts.
+        # Hidden context shares the chat's authorization and deletion lifecycle.
+        db.add(Message(conversation_id=conversation.id, role="tool", tool_name="chat_context", content=context))
     await db.commit()
     await db.refresh(assistant)
     return assistant
