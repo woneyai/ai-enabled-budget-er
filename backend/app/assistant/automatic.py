@@ -35,9 +35,10 @@ Resolve short answers, corrections and requests to revisit a question against th
 relevant user goal. A tilde hides private or unknown words. Signals indicate which fields
 are held locally and which were just supplied. Never guess masked values.
 For comparing the user's pay or net worth with peers use compare_peers, even if inputs are
-missing or the message only supplies an age, country or amount. For salary, if age or country
-signals are false, word one natural clarification asking only for the missing fields.
-If already asked, explain why in plain words. Otherwise set clarification to an empty string.
+missing or the message only supplies an age, country or amount. For salary, use clarification
+to ask a short question about the missing fields (age in years and/or country). If a prior
+reply already asked, explain how the comparison works and ask for one missing field at a time.
+Avoid repeating that reply. When both fields are present leave clarification empty.
 Use household for a personal calculation or records. Use research for public facts, current
 information, rules or other benchmarks. Request household context there only when explicitly
 comparing the user's records. Never invent a statistic or substitute an unrelated topic.
@@ -83,7 +84,7 @@ _TOOLS = [{"type": "function", "function": {
 
 def _request(ctx: LocalContext, turns: list[tuple[str, str]], last_reply: str | None) -> bytes:
     recent = [{"question": mask_text(q)[:230], "task": _TASK[tag]} for q, tag in turns[-4:]]
-    if recent and last_reply and recent[-1]["task"] == "chat":
+    if recent and last_reply and recent[-1]["task"] in ("chat", "salary"):
         recent[-1]["reply"] = mask_text(last_reply)[:220]
     while True:
         packet = {"recent": recent, "current": ctx.masked, "signals": ctx.signals}
@@ -136,7 +137,7 @@ async def _access(db: AsyncSession, convo: Conversation) -> None:
         raise failure("AI_CONSENT_REQUIRED", 409)
 
 
-def _salary(ctx: LocalContext, continuing: bool, clarification: str) -> str:
+def _salary(ctx: LocalContext, previous: str | None, clarification: str) -> str:
     plan = ctx.wealth
     if plan.canada is False:
         return "I only have verified salary comparisons by age for Canada. Which Canadian group, if any, should I use?"
@@ -146,10 +147,12 @@ def _salary(ctx: LocalContext, continuing: bool, clarification: str) -> str:
         # Never repeat a request for a known field or accept a fabricated
         # number. A bad clarification needs no retry or second paid call.
         prompt = clarification.strip()
-        if (len(prompt) <= 240 and prompt.endswith("?")
-                and bool(re.search(r"\b(age|how old)\b", prompt, re.I)) == (plan.age is None)
-                and bool(re.search(r"\bcountry\b", prompt, re.I)) == (plan.canada is None)
-                and not re.search(r"\b(name|address|city|code|number|email|phone|employer|birth|account)\b", prompt, re.I)):
+        age = bool(re.search(r"\b(age|how old)\b", prompt, re.I))
+        country = bool(re.search(r"\bcountry\b", prompt, re.I))
+        if (len(prompt) <= 240 and "?" in prompt and (age or country)
+                and not (age and plan.age is not None or country and plan.canada is not None)
+                and not re.search(r"\b(name|address|city|code|number|email|phone|employer|birth|account)\b", prompt, re.I)
+                and mask_text(prompt) != previous):
             try:
                 return conversation._render(prompt, None)[0]
             except HTTPException:
@@ -159,9 +162,14 @@ def _salary(ctx: LocalContext, continuing: bool, clarification: str) -> str:
             missing.append("your age in years")
         if plan.canada is None:
             missing.append("your country")
-        intro = ("I have your salary question. To find the right age group, I still need "
-                 if continuing else "To compare your annual pay with people your age, I need ")
-        return intro + " and ".join(missing) + "."
+        fields = " and ".join(missing)
+        first = f"To compare your annual pay with people your age, I need {fields}."
+        if not previous:
+            return first
+        follow_up = f"I’ll use the closest published salary range. Could you share {fields}?"
+        if mask_text(follow_up) == previous:
+            return f"Could you give me {missing[0]}? That will narrow down the salary comparison."
+        return follow_up
     return salary_comparison(plan.age, ctx.gross, explain_age=ctx.signals["age_answer"])
 
 
@@ -219,12 +227,12 @@ async def answer(db: AsyncSession, convo: Conversation, text: str) -> Message:
     await conversation.check_allowance(db, convo)
     question = redact_user_text(raw)
     recent = (await db.execute(
-        select(Message.content, Message.tool_name)
+        select(Message.content, Message.tool_name, Message.created_at)
         .where(Message.conversation_id == convo.id, Message.role == "user")
         .order_by(Message.created_at.desc(), Message.id.desc()).limit(32)
     )).all()
     turns = []
-    for content, tag in recent:
+    for content, tag, _ in recent:
         if tag not in _TASK or _RESET.search(content.lower()):
             break
         turns.append((content, tag))
@@ -232,9 +240,11 @@ async def answer(db: AsyncSession, convo: Conversation, text: str) -> Message:
     if _RESET.search(question.lower()):
         turns.clear()
     last_reply = None
-    if turns and turns[-1][1] == "conversation_prompt":
+    if turns and turns[-1][1] in ("conversation_prompt", "salary_prompt"):
+        kind = "chat_context" if turns[-1][1] == "conversation_prompt" else "peer_context"
         last_reply = await db.scalar(select(Message.content).where(
-            Message.conversation_id == convo.id, Message.role == "tool", Message.tool_name == "chat_context",
+            Message.conversation_id == convo.id, Message.role == "tool", Message.tool_name == kind,
+            Message.created_at >= recent[0][2],
         ).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))
     ctx = build_context(turns, question)
     data = _request(ctx, turns, last_reply)
@@ -247,7 +257,10 @@ async def answer(db: AsyncSession, convo: Conversation, text: str) -> Message:
         source = "peer_comparison"
         if action.measure == "salary":
             peer, title = "salary", "Salary by age"
-            reply = _salary(ctx, bool(turns and turns[-1][1] == "salary_prompt"), action.clarification)
+            prior = last_reply if turns and turns[-1][1] == "salary_prompt" else None
+            reply = _salary(ctx, prior, action.clarification)
+            if ctx.wealth.age is None or ctx.wealth.canada is None:
+                template = mask_text(reply)
         else:
             peer, title = "wealth", "Net worth by age"
             reply = await wealth._answer(db, convo, ctx.wealth)

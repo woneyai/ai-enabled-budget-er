@@ -237,7 +237,8 @@ async def _store_turn(
     if context is not None:
         # The template is filtered before inserting the household's local facts.
         # Hidden context shares the chat's authorization and deletion lifecycle.
-        db.add(Message(conversation_id=conversation.id, role="tool", tool_name="chat_context", content=context))
+        kind = "peer_context" if peer else "chat_context"
+        db.add(Message(conversation_id=conversation.id, role="tool", tool_name=kind, content=context))
     await db.commit()
     await db.refresh(assistant)
     return assistant
