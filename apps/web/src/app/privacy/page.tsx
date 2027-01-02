@@ -14,7 +14,9 @@ export default function Privacy() {
     <p>When only sample statements are available, keep personal documents out of Woney. Previewing a statement does not save transactions. Importing adds selected rows to your household. Keep your own financial records outside the beta.</p>
     <h2>Assistant and privacy</h2>
     <p>AI chat is off by default. Turn it on or off in Account. Filters, charts and budgets work without AI.</p>
-    <p>Woney interprets your question and calculates the figures on its server. With your permission, OpenAI receives a question type, general patterns and placeholders. Woney fills in names and numbers after the reply returns. The model does not receive your original question, statements, account names, merchant names, dates or exact amounts. Patterns can still reveal habits, and generated answers can be wrong.</p>
+    <p>Woney calculates your figures on its server. In Summaries only, OpenAI receives a question type, general patterns and placeholders. Woney fills in names and amounts after the reply returns.</p>
+    <p>If you choose conversational chat, OpenAI also receives filtered wording from your current message and up to four recent pairs of questions and replies in conversational mode in that chat. Woney masks identifiers and exact amounts. It keeps statement files and raw transaction records out of model requests. Context can still reveal personal details, and generated answers can be wrong.</p>
+    <p>To stop sharing filtered wording, select Conversational chat in the composer and choose Summaries only. The choice resets when you reload the website or restart the app.</p>
     <p>Woney saves your conversations. Delete them in Assistant. Keep personal details, passwords and bank information out of chat and account names.</p>
     <h2>On this device</h2>
     <p>Woney uses browser storage and a session cookie to keep you signed in and remember your settings. Sign out on shared devices. To request account deletion, open Account while signed in and review what will be removed before confirming.</p>
