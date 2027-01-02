@@ -40,7 +40,8 @@ tone and level of detail. Offer a useful next step or a single short clarifying 
 when needed. Demonstrate rather than just repeating their goal. No canned introductions.
 Only the current facts may ground personal claims. Without facts give general help or ask
 what's missing. Never invent amounts, causes, personal history, dates, percentages or names.
-Woney displays required figures in a separate summary above your response. Do not type
+The facts.required list names VERIFIED RESULTS already displayed to the user, never
+missing inputs. You do not need their values. Figures are hidden for privacy. Do not type
 placeholders, field names, numbers, currency signs or numbered bullets. Explain what the
 summary means and give a concrete next step. Never ask users to repeat figures in the summary.
 PERIOD and EARLIER_PERIOD are date ranges. SPENT belongs to
@@ -53,6 +54,18 @@ previous rent or missing income; do not assume affordability. MONTHLY_SAVING spr
 over MONTHS starting from zero without interest. For these savings scenarios encourage
 a practical way to set that amount aside. Keep it conversational, under 180 words."""
 
+_SAVING_TASK = """
+
+For this turn the savings calculation is COMPLETE. The user has already supplied the
+target and duration. The app has divided the target by the number of months and displayed
+the monthly contribution, using the latest timeline. Ignore any previous requests for
+those details. Write only a short, supportive explanation of this plan and one practical
+way to follow it. Use statements only. Do not ask questions or request inputs."""
+
+
+def _complete_plan(facts: Evidence | None) -> bool:
+    return facts is not None and "MONTHLY_SAVING" in facts.brief.required
+
 
 class Response(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -64,6 +77,7 @@ def _packet(question: str, turns: list[tuple[str, str]], facts: Evidence | None)
     # Construct roles on the server. Validate again here so a caller cannot
     # accidentally attach a raw prompt, account labels, chat title or tool result.
     brief = Brief.model_validate(facts.brief).model_dump() if facts else None
+    system = _SYSTEM + (_SAVING_TASK if _complete_plan(facts) else "")
     conversation = [{"question": filtered(q)[:350], "reply": filtered(a)[:450]} for q, a in turns[:4]]
     current = filtered(question)
     if not current:
@@ -74,7 +88,7 @@ def _packet(question: str, turns: list[tuple[str, str]], facts: Evidence | None)
         body = {
             "model": _MODEL, "store": False, "service_tier": "default",
             "reasoning_effort": "none", "max_completion_tokens": 640,
-            "messages": [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": packet}],
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": packet}],
             "response_format": {"type": "json_schema", "json_schema": {
                 "name": "woney_conversation", "strict": True, "schema": Response.model_json_schema(),
             }},
@@ -113,7 +127,15 @@ _LABELS: dict[Fact, str] = {
 }
 
 
-def _render(answer: str, facts: Evidence | None) -> str:
+_REQUESTS_PLAN_INPUTS = re.compile(
+    r"\?|\b(?:(?:i|we)\s+(?:still\s+)?(?:need|require|don['’]t have|can['’]t|cannot)|"
+    r"(?:tell|give|send) (?:me|us)|please (?:share|provide|specify|enter)|"
+    r"(?:missing|need to know|not enough information))\b", re.I,
+)
+
+
+def _render(answer: str, facts: Evidence | None) -> tuple[str, str]:
+    """Return the local reply and a separate filtered context for the next turn."""
     # Retain support for valid inline slots. Unknown slots and invented figures
     # still fail closed. Always display every required value, even when the
     # model expresses the idea conversationally without using the slot names.
@@ -126,9 +148,14 @@ def _render(answer: str, facts: Evidence | None) -> str:
             or len(tokens) != len(set(tokens)) or set(tokens) - set(values)):
         logger.warning("Assistant response rejected by output validation")
         raise failure("AI_UNAVAILABLE")
+    # Never re-request the very inputs used to calculate this plan. If the
+    # explanation contradicts a complete plan, preserve only local results
+    # and keep the contradiction out of subsequent turns. No paid retry.
+    if _complete_plan(facts) and _REQUESTS_PLAN_INPUTS.search(plain):
+        answer, tokens = "", []
     rendered = _TOKEN.sub(lambda m: values[m[1]], answer)
     summary = "\n".join(f"{_LABELS[key]}  ·  {values[key]}" for key in required if key not in tokens)
-    return f"{summary}\n\n{rendered}" if summary else rendered
+    return "\n\n".join(part for part in (summary, rendered) if part), filtered(answer)
 
 
 async def _moderate(masked: str) -> None:
@@ -195,8 +222,7 @@ async def converse(db: AsyncSession, convo: Conversation, text: str) -> Message:
         raise failure("AI_UNAVAILABLE") from None
     if response.scope != "conversation":
         raise failure("AI_UNSAFE_REQUEST", 422)
-    template = response.answer.strip()
-    reply = _render(template, facts)
+    reply, context = _render(response.answer.strip(), facts)
     if not history and convo.title == "Chat":
         convo.title = facts.brief.topic.replace("_", " ").capitalize() if facts else "Money conversation"
-    return await _store_turn(db, convo, question, reply, "ai_conversation", context=filtered(template))
+    return await _store_turn(db, convo, question, reply, "ai_conversation", context=context)

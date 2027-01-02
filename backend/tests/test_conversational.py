@@ -173,9 +173,29 @@ async def test_spoken_explanation_and_partial_slots_never_lose_local_figures():
 
     question = "I want to save CAD 4,500 for moving out in six months."
     facts = await conversational_evidence(None, uuid4(), question, [], None)
-    plain = _render("Consider moving the monthly amount aside on payday.", facts)
+    plain, context = _render("Consider moving the monthly amount aside on payday.", facts)
     assert "Save each month  ·  $750.00 CAD" in plain and "6 months" in plain
     assert "$4,500.00 CAD" in plain and "payday" in plain
     update = await conversational_evidence(None, uuid4(), "Actually, make that nine months.", [question], None)
-    partial = _render("Setting aside [MONTHLY_SAVING] may make this easier.", update)
+    assert context and "750" not in context
+    partial, _ = _render("Setting aside [MONTHLY_SAVING] may make this easier.", update)
     assert "9 months" in partial and partial.count("$500.00 CAD") == 1 and "$750" not in partial
+
+
+async def test_completed_plan_never_requests_known_inputs_or_replays_a_contradiction(client, register_payload, monkeypatch):
+    ask, sent, *_ = await setup(client, register_payload, monkeypatch, [
+        "I still need the savings target and the number of months you have in mind. What are they?",
+        "Put the revised monthly amount aside on payday.",
+        "How much would you like to save?",
+    ])
+    original = await ask("I want to save CAD 4,500 for moving out in six months.")
+    content = original.json()["content"]
+    assert "still need" not in content and "$750.00 CAD" in content and "$4,500.00 CAD" in content
+    updated = await ask("Actually, make that nine months.")
+    assert "$500.00 CAD" in updated.json()["content"] and "payday" in updated.json()["content"]
+    assert "calculation is COMPLETE" in sent[-1]["messages"][0]["content"]
+    assert json.loads(sent[-1]["messages"][1]["content"])["dialogue"][0]["reply"] == ""
+    general = await ask("Can you help me plan a trip?")
+    assert "How much" in general.json()["content"]
+    assert "calculation is COMPLETE" not in sent[-1]["messages"][0]["content"]
+    assert len(sent) == 6 and await _reserved() == 3 * RESERVE_MILLIDOLLARS
