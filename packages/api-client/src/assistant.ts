@@ -6,6 +6,17 @@ export const chatPeriods = [7, 30, 90, 365] as const;
 export const chatCharts = { bar: "Bar", pie: "Pie", line: "Timeline", sankey: "Sankey", list: "List" };
 export const initialChatMemory: ChatMemory = { currency: "CAD", days: 30, chart: "bar" };
 
+// Opt-in is held by the current Assistant screen, never in device storage.
+export type ChatMode = "choose" | "conversation" | "summary";
+export const conversationDisclosure = "OpenAI gets your filtered message and up to four recent exchanges here. Woney masks IDs and amounts. Context can identify you. Leave out secrets.";
+export const conversationLimit = 1200;
+export const conversationLengthError = "Shorten your message to 1,200 characters or send it in parts.";
+export const conversationPrompts = [
+  "I’m thinking about moving out. Where should I start?",
+  "Walk me through my spending one step at a time.",
+  "Show me a Sankey diagram of my cash flow this month.",
+];
+
 export function chatGroups(history: ConversationResponse[], search: string, project?: string | null) {
   const query = search.trim().toLowerCase();
   const chats = history.filter(c => (!project || c.project_id === project) && c.title.toLowerCase().includes(query));
@@ -24,7 +35,7 @@ export function aiProviderName(settings?: AISettings) {
 
 export function aiDisclosure(settings?: AISettings) {
   if (settings?.generated_chat) return settings.available
-    ? "When you turn on AI assistance, OpenAI writes replies from broad patterns and anonymous placeholders. Woney adds the amounts and names here. Questions, statements and exact figures stay out of model requests."
+    ? "OpenAI writes replies from summaries and placeholders. Your wording stays in Woney unless you choose conversational chat in Assistant. That mode also shares filtered messages and replies for follow-ups. Context can reveal personal details. Keep secrets out of chat."
     : "AI chat is unavailable. You can still use charts, filters and reports.";
   if (settings?.provider === "presets")
     return "Woney uses saved GPT suggestions for charts, categories and next steps. No data goes to an external model.";
@@ -91,12 +102,15 @@ export function viewSourceText(view: ViewSpec) {
 export function chatError(error: unknown): string | undefined {
   const code = (error as { data?: { detail?: { code?: unknown } } } | null)?.data?.detail?.code;
   switch (code) {
+    case "AI_UNSAFE_REQUEST": return "Keep passwords and private details out of chat. Ask about your finances without requesting access or actions.";
+    case "AI_MESSAGE_TOO_LONG": return conversationLengthError;
     case "AI_CONSENT_REQUIRED": return "Turn on AI assistance in Account to get a generated reply. Charts and filters work without it.";
     case "AI_BUDGET_EXHAUSTED": return "Woney’s shared AI allowance is used up. You can still explore reports and filters.";
     case "AI_LIMIT_REACHED": return "The assistant has reached its request limit. Try again later.";
+    case "AI_DAILY_LIMIT": return "You’ve used your 100 AI requests across all chats today. Try again after midnight UTC or use a report.";
     case "AI_UNAVAILABLE": return "Woney couldn’t get a verified reply from OpenAI. Try again later or use a report.";
     case "AI_NO_DATA": return "No matching records were found. Try another date range or load sample activity.";
-    case "AI_NEEDS_DETAIL": return "Ask about your spending, income, balances, budget or goals. Include a merchant or time period to narrow the question.";
+    case "AI_NEEDS_DETAIL": return "Try a more specific question or choose conversational chat for a follow-up.";
     default: return undefined;
   }
 }

@@ -1141,11 +1141,11 @@ export class WoneyClient {
     );
   }
 
-  sendChat(conversationId: string, message: string) {
+  sendChat(conversationId: string, message: string, conversational = false) {
     return this.request<MessageResponse>(
       "POST",
       `/v1/assistant/conversations/${conversationId}/messages`,
-      { message },
+      conversational ? { message, conversational: true } : { message },
       { auth: true },
     );
   }
