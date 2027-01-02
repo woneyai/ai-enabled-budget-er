@@ -41,8 +41,21 @@ test("conversational follow-ups stay in the chat unless a visual is requested", 
     "What does a Sankey diagram mean?",
     "Explain it without creating a chart.",
     "How do I budget for a place called “Pie Chart”?",
+    "Can you see my spending by category?",
+    "Can you show me why my spending by month went up?",
+    "What should I make of that report?",
+    "Show me a report on buying a home",
+    "Show how to read the chart",
+    "Give me five suggestions as a list",
+    "List my expenses and explain how I can save",
+    "Show my monthly savings by category",
   ]) {
     assert.equal(assistantReportPrompt(question, true), undefined, question);
+  }
+  for (const tool of ["web_research", "peer_comparison", "ai_conversation"]) {
+    assert.equal(assistantReportPrompt("Show that as a pie chart", true, tool), undefined);
+    const explicit = "Could you please show my spending as a pie chart?";
+    assert.equal(assistantReportPrompt(explicit, true, tool), explicit);
   }
   for (const [question, chart] of [
     ["Show that as a pie chart", "pie"],
@@ -66,7 +79,9 @@ test("automatic chat requires active generated chat consent and discloses how re
     assert.equal(automaticChat({ ...mode, ...override }), false);
   }
   assert.equal(automaticChat(undefined), false);
-  assert.match(aiDisclosure(mode), /recent/i);
+  assert.match(aiDisclosure(mode), /four recent filtered questions from this chat/i);
+  assert.match(aiDisclosure(mode), /task labels/i);
+  assert.match(aiDisclosure(mode), /approved public topics/i);
   assert.match(aiDisclosure(mode), /never your wording or records/i);
   assert.match(conversationDisclosure, /calculates privately/i);
   assert.match(conversationDisclosure, /OpenAI/);
