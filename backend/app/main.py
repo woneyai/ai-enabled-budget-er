@@ -146,9 +146,10 @@ async def healthz() -> dict:
                     await conn.execute(text(
                         "SELECT a.balance_verified, u.ai_enabled, u.ai_provider, u.ai_chat_consent, "
                         "c.household_id, m.updated_at, b.plaid_cursor, b.bank_mode, b.linked_by_user_id, "
-                        "f.proof, p.expires_at, s.mfa_verified_at FROM accounts a, users u, categories c, "
+                        "f.proof, p.expires_at, s.mfa_verified_at, quota.requests, allowance.reserved_millis "
+                        "FROM accounts a, users u, categories c, "
                         "conversations m, bank_connections b, flinks_portals f, plaid_attempts p, "
-                        "auth_sessions s LIMIT 0"
+                        "auth_sessions s, chat_daily quota, chat_allowance allowance LIMIT 0"
                     ))
                 else:
                     await conn.execute(text("SELECT 1"))
