@@ -133,6 +133,15 @@ def is_public_query(value: str) -> bool:
     return _parse(value) is not None
 
 
+def peer_topic(topic: str, age: int | None) -> str:
+    """Apply only a coarse age group to appropriate peer questions."""
+    parsed = _parse(topic)
+    if not parsed or parsed[1] not in _PEERS or parsed[3] or age is None or not 18 <= age <= 120:
+        return topic
+    band = next(label for limit, label in _BANDS.items() if age < limit)
+    return f"{topic}; {band}"
+
+
 def _qualifier(q: str, topic: str) -> str:
     if topic in _TAX:
         year = re.search(r"\b(?:tax year |for |in |year )(20\d\d)\b|\b(20\d\d) (?:tax|tfsa|rrsp|fhsa|resp|rdsp)\b", q)

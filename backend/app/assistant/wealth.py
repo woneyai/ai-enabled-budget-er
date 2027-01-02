@@ -147,7 +147,17 @@ async def _snapshot(db: AsyncSession, convo: Conversation, reference: int, stati
     )).all()
     if not rows:
         return "There are no visible account balances to compare yet."
+    # Imported transactions carry no verified closing balance. A statement
+    # must neither contribute to the total nor hide the accounts we can show.
+    statements = sum(b.provider == "csv" for _, b in rows)
+    rows = [(a, b) for a, b in rows if b.provider != "csv"]
+    if not rows:
+        return "Your statements contain transactions without verified balances, so I left them out."
+    note = " I excluded statements without verified balances." if statements else ""
     samples = all(_sample(bank) for _, bank in rows)
+    if not samples and any(_sample(bank) for _, bank in rows):
+        rows = [(a, b) for a, b in rows if not _sample(b)]
+        note += " I excluded demo and test accounts."
     if not samples:
         # A household or statement total cannot establish an individual's wealth.
         members = (await db.execute(select(HouseholdMember.user_id, HouseholdMember.role)
@@ -157,19 +167,24 @@ async def _snapshot(db: AsyncSession, convo: Conversation, reference: int, stati
             and (b.provider == "flinks" or (b.provider == "plaid" and b.plaid_env == "production"))
             for _, b in rows
         ):
-            return "These accounts can’t establish a personal total. Statements, shared data and test balances can be incomplete."
+            return ("I can’t tell which balances belong to you alone, so I left shared or unverified "
+                    "accounts out of the personal comparison." + note)
         now = datetime.now(UTC)
         if any(b.status != "active" or not b.last_synced_at or not timedelta(0) <=
                now - b.last_synced_at.replace(tzinfo=UTC) <= timedelta(days=1) for _, b in rows):
             return "Refresh your accounts before comparing. Some balances may be out of date."
     foreign = sorted({a.currency for a, _ in rows if a.currency != "CAD"})
-    other = f" I left {', '.join(foreign)} out because there’s no currency conversion." if foreign else ""
+    other = note + (f" I left {', '.join(foreign)} out because there’s no currency conversion." if foreign else "")
     cad = [reported_balance(a, b) for a, b in rows if a.currency == "CAD"]
     if not cad or None in cad:
-        return "I don’t have a complete CAD balance for this comparison." + other
+        known = [v for v in cad if v is not None]
+        subtotal = f" The available CAD balances total {_cad(sum(known, Decimal(0)))}." if known else ""
+        kind = "sample " if samples else ""
+        return f"I don’t have a complete {kind}CAD balance for this comparison." + subtotal + other
     amount = sum(cad, Decimal(0))
     if samples:
-        return f"The sample balance of {_cad(amount)} {_gap(amount, reference, statistic)}." + other
+        return (f"The sample balance of {_cad(amount)} {_gap(amount, reference, statistic)}. "
+                "That comparison uses test data only." + other)
     return (f"Your tracked CAD balance of {_cad(amount)} {_gap(amount, reference, statistic)}. "
             "That covers visible accounts only." + other)
 
@@ -196,18 +211,18 @@ async def _answer(db: AsyncSession, convo: Conversation, plan: Comparison) -> st
         group = f"people {band} in Canada living alone or only with unrelated people"
     else:
         group = f"Canadian families and unattached people with a main income earner {band}"
-    lead = f"The {statistic} net worth was {_cad(reference)} for {group}."
+    lead = f"At age {plan.age}, your closest comparison is {group}. Their {statistic} net worth was {_cad(reference)} in 2023."
     if plan.invalid_amount:
         comparison = "I need a single net worth total in CAD to measure the gap."
     elif plan.amount is not None:
         comparison = f"The {_cad(plan.amount)} you gave me {_gap(plan.amount, reference, statistic)}."
     else:
         comparison = await _snapshot(db, convo, reference, statistic)
-    note = f"There’s no exact age-{plan.age} figure or percentile in this table."
+    note = "The table groups ages together, so it can’t give an exact percentile."
     if plan.mean:
         note += " A few large fortunes can pull the average up."
     if plan.amount is None and not plan.invalid_amount:
-        note += " For your own comparison, enter total assets minus debts in CAD."
+        note += " If you give me your total assets minus debts in CAD, I can compare that amount directly."
     return "\n\n".join((lead, comparison, note, _SOURCE))
 
 

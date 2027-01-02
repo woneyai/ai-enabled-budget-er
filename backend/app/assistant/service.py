@@ -159,6 +159,7 @@ async def chat(db: AsyncSession, conversation: Conversation, user_text: str) -> 
             select(Message.content)
             .where(Message.conversation_id == conversation.id, Message.role == "user",
                    Message.tool_name.is_distinct_from("wealth_prompt"),
+                   Message.tool_name.is_distinct_from("salary_prompt"),
                    Message.tool_name.is_distinct_from("research_prompt"))
             .order_by(Message.created_at.desc(), Message.id.desc()).limit(5)
         )
@@ -214,13 +215,17 @@ async def _legacy_chat(db: AsyncSession, conversation: Conversation, question: s
 
 async def _store_turn(
     db: AsyncSession, conversation: Conversation, question: str, reply: str, source: str | None,
-    *, context: str | None = None,
+    *, context: str | None = None, peer: str | None = None,
 ) -> Message:
     prompt = "conversation_prompt" if context is not None else None
     if source == "wealth_comparison":
         prompt = "wealth_prompt"
     elif source == "web_research":
         prompt = "research_prompt"
+    elif source == "peer_comparison":
+        if peer not in ("wealth", "salary"):
+            raise ValueError("Unknown comparison")
+        prompt = peer + "_prompt"
     db.add(Message(conversation_id=conversation.id, role="user", content=question, tool_name=prompt))
     await db.flush()
     assistant = Message(
