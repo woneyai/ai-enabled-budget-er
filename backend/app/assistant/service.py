@@ -157,7 +157,8 @@ async def chat(db: AsyncSession, conversation: Conversation, user_text: str) -> 
         await consent(db, conversation.user_id)
         recent = await db.scalars(
             select(Message.content)
-            .where(Message.conversation_id == conversation.id, Message.role == "user")
+            .where(Message.conversation_id == conversation.id, Message.role == "user",
+                   Message.tool_name.is_distinct_from("wealth_prompt"))
             .order_by(Message.created_at.desc(), Message.id.desc()).limit(5)
         )
         history = list(recent)
@@ -214,8 +215,10 @@ async def _store_turn(
     db: AsyncSession, conversation: Conversation, question: str, reply: str, source: str | None,
     *, context: str | None = None,
 ) -> Message:
-    db.add(Message(conversation_id=conversation.id, role="user", content=question,
-                   tool_name="conversation_prompt" if context is not None else None))
+    prompt = "conversation_prompt" if context is not None else None
+    if source == "wealth_comparison":
+        prompt = "wealth_prompt"
+    db.add(Message(conversation_id=conversation.id, role="user", content=question, tool_name=prompt))
     await db.flush()
     assistant = Message(
         conversation_id=conversation.id, role="assistant", content=reply,

@@ -5,6 +5,28 @@ import {
   aiDisclosure, chatError, conversationDisclosure, conversationLimit, conversationPrompts, splitReply,
 } from "../../../packages/api-client/src/assistant.ts";
 
+test("both chat modes keep wealth benchmarks out of transaction reports", () => {
+  for (const chat of [false, true]) {
+    for (const question of [
+      "How does my net worth compare to other people my age?",
+      "Net-worth vs peers", "My networth compared with Canadians",
+      "Where do I stand for my age?", "How do I compare with my peers?",
+      "Compare that to people my age", "How does that compare to the median?",
+      "What about vs the typical Canadian?", "How does mine compare to the national average?",
+      "Show a chart of median net worth by age group",
+    ]) assert.equal(assistantReportPrompt(question, chat), undefined, question);
+    for (const question of [
+      "Show Uber Eats vs other restaurants as a bar chart",
+      "Show a chart of average spending by month",
+      "Show a graph of “Net Worth” vs groceries last month",
+    ]) assert.equal(assistantReportPrompt(question, chat), question);
+  }
+  for (const question of ["Compare January with February", "Groceries vs dining",
+    "Compare my average spending by month", "Compare Amazon to average grocery costs last month"]) {
+    assert.equal(assistantReportPrompt(question), question);
+  }
+});
+
 test("conversational follow-ups stay in the chat unless a visual is requested", () => {
   for (const question of [
     "How does that compare to last month?",

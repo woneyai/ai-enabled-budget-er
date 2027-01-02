@@ -303,7 +303,7 @@ async def evidence_for(
         if any(v is None for v in totals.values()):
             signals.append("partial")
         accounts = [a for a in balances["accounts"] if a["currency"] in totals]
-        if accounts and re.search(r"\b(?:accounts?|breakdown|each|individual)\b", q):
+        if accounts and re.search(r"\b(?:accounts?|breakdown|each)\b", q):
             facts["ACCOUNTS"] = ", ".join(
                 f"{a['display_name']} ({_money(a['balance'], a['currency'])})" for a in accounts[:8]
             )

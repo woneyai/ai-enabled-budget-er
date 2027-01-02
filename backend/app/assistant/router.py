@@ -309,6 +309,12 @@ async def send_message(body: ChatRequest, convo: OwnedConversation, db: DbDep):
     if not body.message.strip():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a question.")
     try:
+        if get_settings().public_beta:
+            from app.assistant.wealth import compare_if_requested
+
+            comparison = await compare_if_requested(db, convo, body.message.strip())
+            if comparison is not None:
+                return comparison
         if body.conversational:
             from app.assistant.conversation import converse
 

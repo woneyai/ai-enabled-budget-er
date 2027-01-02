@@ -48,7 +48,9 @@ PERIOD and EARLIER_PERIOD are date ranges. SPENT belongs to
 SUBJECT. OTHER_SPENT belongs to OTHER_SUBJECT. LARGEST includes a label and value. DIFFERENCE
 is absolute. first_higher and first_lower compare SUBJECT to OTHER_SUBJECT. Flag unequal
 periods. SHARE is of spending; spending and savings rates use income. BREAKDOWN, GOALS,
-ACCOUNTS and BALANCES are lists. NET is recorded net cash flow. REVISED_NET replaces
+ACCOUNTS and BALANCES are lists. BALANCES means the user already sees the tracked balances.
+Do not deny access to them or request them again. Distinguish tracked accounts from all assets
+and debts. NET is recorded net cash flow. REVISED_NET replaces
 CURRENT_RENT with proposed monthly RENT for PERIOD. If only RENT is available ask for
 previous rent or missing income; do not assume affordability. MONTHLY_SAVING spreads TARGET
 over MONTHS starting from zero without interest. For these savings scenarios encourage
@@ -133,6 +135,13 @@ _REQUESTS_PLAN_INPUTS = re.compile(
     r"(?:missing|need to know|not enough information))\b", re.I,
 )
 
+_DENIES_BALANCES = re.compile(
+    r"\b(?:i|we) (?:don['’]t|do not|can['’]t|cannot|can not|am unable to|have no) "
+    r"(?:see|know|have|access|view|check|retrieve|read)|"
+    r"\b(?:share|provide|tell me|send me|enter|list) (?:a summary of )?(?:your |the |current |account )*"
+    r"(?:assets|balances|accounts|debts)\b", re.I,
+)
+
 
 def _render(answer: str, facts: Evidence | None) -> tuple[str, str]:
     """Return the local reply and a separate filtered context for the next turn."""
@@ -151,7 +160,8 @@ def _render(answer: str, facts: Evidence | None) -> tuple[str, str]:
     # Never re-request the very inputs used to calculate this plan. If the
     # explanation contradicts a complete plan, preserve only local results
     # and keep the contradiction out of subsequent turns. No paid retry.
-    if _complete_plan(facts) and _REQUESTS_PLAN_INPUTS.search(plain):
+    if (_complete_plan(facts) and _REQUESTS_PLAN_INPUTS.search(plain)
+            or "BALANCES" in required and _DENIES_BALANCES.search(plain)):
         answer, tokens = "", []
     rendered = _TOKEN.sub(lambda m: values[m[1]], answer)
     summary = "\n".join(f"{_LABELS[key]}  ·  {values[key]}" for key in required if key not in tokens)
