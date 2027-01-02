@@ -73,6 +73,36 @@ test("a network timeout stops a pending request and does not resubmit a write", 
   expect(requests).toBe(2);
 });
 
+test("an automatic chat turn has one 85s deadline and cannot be replayed after auth failure", async () => {
+  const client = new WoneyClient("http://127.0.0.1", undefined, { cookieSession: true });
+  const requests: unknown[] = [];
+  const deadlines: number[] = [];
+  const timer = globalThis.setTimeout;
+  globalThis.fetch = async (url, init) => {
+    requests.push([String(url), init?.body && JSON.parse(String(init.body))]);
+    return Response.json({}, { status: 401 });
+  };
+  globalThis.setTimeout = new Proxy(timer, {
+    apply(target, receiver, args) {
+      deadlines.push(args[1]);
+      return Reflect.apply(target, receiver, args);
+    },
+  });
+  let failure: unknown;
+  try {
+    await client.sendChat("same-chat", "What about my spending?", true);
+  } catch (error) {
+    failure = error;
+  } finally {
+    globalThis.setTimeout = timer;
+  }
+  expect(failure).toMatchObject({ status: 401 });
+  expect(deadlines).toEqual([85_000]);
+  expect(requests).toEqual([
+    ["http://127.0.0.1/v1/assistant/conversations/same-chat/messages", { message: "What about my spending?", automatic: true }],
+  ]);
+});
+
 test("only a transient cold read retries, sharing its deadline", async () => {
   const signals: (AbortSignal | null | undefined)[] = [];
   const client = new WoneyClient("http://127.0.0.1");
