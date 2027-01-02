@@ -63,7 +63,7 @@ export function aiProviderName(settings?: AISettings) {
 
 export function aiDisclosure(settings?: AISettings) {
   if (settings?.generated_chat) return settings.available
-    ? "OpenAI writes replies using filtered messages and up to four recent exchanges in this chat. Context can identify you. Woney searches only fixed public topics, never your wording or records. Keep secrets out of chat."
+    ? "OpenAI writes replies using your filtered message. It can also receive up to four recent filtered questions from this chat, the latest filtered assistant reply if available, task labels and yes-or-no signals about available data. Woney calculates privately and searches only approved public topics, never your wording or records. Context can identify you. Keep secrets out of chat."
     : "AI chat is unavailable. You can still use charts, filters and reports.";
   if (settings?.provider === "presets")
     return "Woney uses saved GPT suggestions for charts, categories and next steps. No data goes to an external model.";

@@ -211,12 +211,18 @@ export function assistantReportPrompt(text: string, automatic = false, previousT
     const activity = /\b(?:my|our)\s+(?:spending|payments|purchases|transactions|expenses|deposits|cash flow)\b/i;
     if (/\b(?:research|look up|search|web|online sources?)\b/i.test(command) || (publicTopic.test(command) && !activity.test(command))) return;
     if (/\b(?:without|no|don['’]t|do not|instead of)\b.{0,24}\b(?:chart|graph|diagram|table|list|report)\b/i.test(command)) return;
-    const display = /\b(?:show|draw|plot|display|make|create|build|open|generate|see|visuali[sz]e|as|switch to|turn .+ into)\b/i;
-    const view = /\b(?:sankey|flow diagram|histogram|timeline|chart|graph|table|report|transactions only|list of (?:my )?(?:transactions|purchases|expenses))\b/i;
-    const direct = /^\s*(?:(?:pie|bar|line|donut|doughnut|cash flow) )?(?:chart|graph|diagram|sankey|histogram|timeline|table|transactions only|list (?:my )?(?:transactions|purchases|expenses|payments|deposits))\b/i;
-    const transactions = /\b(?:as a list|group by|by (?:merchants?|vendors?|stores?|categor(?:y|ies)|month|weekday))\b/i;
-    return direct.test(command) || (display.test(command) && (view.test(command) || transactions.test(command)))
-      ? text : undefined;
+    // Local views have no transcript. Keep explanations, threaded references
+    // and requests for other kinds of reports with the same assistant.
+    if (/\b(?:explain|interpret|why|mean|recommend|suggest|should|advice|help|how to|how do|what if)\b/i.test(command)) return;
+    const ledger = /\b(?:spending|spent|transactions?|purchases?|expenses?|payments?|deposits?|cash flow|merchants?|vendors?|groceries|restaurants?)\b/i;
+    if (previousTool && !ledger.test(command)) return;
+    const request = command.trim().replace(/^(?:(?:can|could|would|will) you )?(?:please )?/i, "");
+    const display = /^(?:show|draw|plot|display|make|create|build|open|generate|visuali[sz]e|switch to|turn .+ into)\b/i;
+    const chart = /\b(?:sankey|flow diagram|histogram|timeline|chart|graph)\b/i;
+    const direct = /^(?:(?:pie|bar|line|donut|doughnut|cash flow) )?(?:chart|graph|diagram|sankey|histogram|timeline|transactions only|list (?:my )?(?:transactions|purchases|expenses|payments|deposits))\b/i;
+    if (direct.test(request)) return text;
+    if (!display.test(request) && !/\bas (?:a |an )?(?:pie |bar |line )?(?:chart|graph|sankey|table|list)\b/i.test(request)) return;
+    return chart.test(request) || (ledger.test(request) && /\b(?:table|report|list|transactions only)\b/i.test(request)) ? text : undefined;
   }
   const visual = /\b(sankey|flow diagram|pie|donut|doughnut|bars|histogram|timeline|chart|graph|trend|over time|table|transactions only)\b/i;
   const compare = /\b(vs|versus|against|compare|compared (?:to|with))\b/i;

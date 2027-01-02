@@ -1146,7 +1146,8 @@ export class WoneyClient {
       "POST",
       `/v1/assistant/conversations/${conversationId}/messages`,
       automatic ? { message, automatic: true } : { message },
-      automatic ? { auth: true, timeoutMs: 60_000, noRetry: true } : { auth: true },
+      // One turn can involve several tool calls. Never replay the POST.
+      automatic ? { auth: true, timeoutMs: 85_000, noRetry: true } : { auth: true },
     );
   }
 }

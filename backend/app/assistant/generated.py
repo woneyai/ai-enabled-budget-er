@@ -180,6 +180,16 @@ async def generate(db: AsyncSession, user_id: uuid.UUID, evidence: Evidence) -> 
 
 
 async def _complete(db: AsyncSession, user_id: uuid.UUID, data: bytes) -> str:
+    message = await _completion_message(db, user_id, data)
+    if message.get("tool_calls") or not isinstance(message.get("content"), str):
+        raise failure("AI_UNAVAILABLE")
+    return message["content"]
+
+
+async def _completion_message(
+    db: AsyncSession, user_id: uuid.UUID, data: bytes, *, tools: bool = False,
+) -> dict:
+    """All completions, including tool decisions, share the same atomic allowance."""
     if not data.isascii() or len(data) > 8192:
         raise failure("AI_MESSAGE_TOO_LONG", 422)
     await consent(db, user_id)
@@ -203,13 +213,12 @@ async def _complete(db: AsyncSession, user_id: uuid.UUID, data: bytes) -> str:
             message = choice["message"]
             if (
                 not re.fullmatch(_MODEL + r"(?:-\d{4}-\d{2}-\d{2})?", body.get("model", ""))
-                or choice.get("finish_reason") != "stop"
-                or message.get("refusal") or message.get("tool_calls")
+                or choice.get("finish_reason") != ("tool_calls" if tools else "stop")
+                or message.get("refusal") or message.get("function_call")
+                or message.get("role", "assistant") != "assistant"
             ):
                 raise ValueError("Incomplete or unexpected completion")
-            if not isinstance(message.get("content"), str):
-                raise ValueError("Missing output")
-            return message["content"]
+            return message
     except (TimeoutError, httpx.HTTPError, TypeError, KeyError, ValueError, AttributeError):
         # Keep provider errors, payloads, and malformed completions out of logs.
         raise failure("AI_UNAVAILABLE") from None

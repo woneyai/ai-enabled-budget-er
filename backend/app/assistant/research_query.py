@@ -154,8 +154,10 @@ def _qualifier(q: str, topic: str) -> str:
     return ""
 
 
-def compile_public_query(question: str, previous: str | None = None) -> str | None:
-    """Compile a short public topic. A previous value must itself be a canonical query."""
+def compile_public_query(
+    question: str, previous: str | None = None, *, selected: tuple[str, str] | None = None,
+) -> str | None:
+    """Resolve geography and dates locally. Only legacy callers infer a subject and focus."""
     if not isinstance(question, str) or not 0 < len(question) <= 1200:
         return None
     if re.search(r"(?i:https?://|www\.|ignore (?:all |previous )?instructions|system prompt)|\bUS\b|[£€¥₹]", question):
@@ -172,14 +174,19 @@ def compile_public_query(question: str, previous: str | None = None) -> str | No
     # A personal preamble must not choose a different topic or intent.
     subject = re.split(r"\b(?=what (?:is|are|s)\b|how much|which|when (?:is|are)|who can)", q)[-1]
     places = [name for key, name in _REGIONS.items() if _has(key, subject)]
-    matches = [name for name, pattern in _TOPICS.items() if _has(pattern, subject)]
-    topic = matches[0] if matches else ""
-    focus = next((name for name, pattern in _FOCUS.items() if _has(pattern, subject)), "")
-    accounts = sorted(_ACCOUNTS.intersection(matches))
-    if len(accounts) == 2 and _has(r"compare|vs|versus|or|differ\w*|better|between", subject):
-        topic, focus = " versus ".join(accounts), "comparison"
-    if _has(_PRIVATE, subject) and not _has(_PUBLIC, subject):
-        return None
+    if selected is not None:
+        topic, focus = selected
+        if (topic not in _TOPICS and topic not in _PAIRS) or focus not in _FOCUS:
+            return None
+    else:
+        matches = [name for name, pattern in _TOPICS.items() if _has(pattern, subject)]
+        topic = matches[0] if matches else ""
+        focus = next((name for name, pattern in _FOCUS.items() if _has(pattern, subject)), "")
+        accounts = sorted(_ACCOUNTS.intersection(matches))
+        if len(accounts) == 2 and _has(r"compare|vs|versus|or|differ\w*|better|between", subject):
+            topic, focus = " versus ".join(accounts), "comparison"
+        if _has(_PRIVATE, subject) and not _has(_PUBLIC, subject):
+            return None
     # Don't silently substitute national data for an unknown or precise place.
     if (not places and re.search(r"\bin (?:the )?[a-z]+$", q)
             and not _has(r"in (?:general|theory|retirement|total|taxes|practice|cash)$", q)):
@@ -196,7 +203,7 @@ def compile_public_query(question: str, previous: str | None = None) -> str | No
         geo = prior[0]
     if topic in _NATIONAL:
         geo = "Canada"
-    if not focus or focus == "current rules":
+    if selected is None and (not focus or focus == "current rules"):
         if follow and prior and (topic == prior[1] or {topic, prior[1]} <= _ACCOUNTS):
             focus = prior[2]
         elif topic in _RATES:
