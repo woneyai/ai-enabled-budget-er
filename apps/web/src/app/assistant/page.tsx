@@ -8,6 +8,11 @@ import {
   chatError,
   chatReportDefaults,
   type ChatLibrary,
+  type ChatMode,
+  conversationDisclosure,
+  conversationLengthError,
+  conversationLimit,
+  conversationPrompts,
   analyzeView,
   assistantReportPrompt,
   defaultView,
@@ -30,11 +35,8 @@ import { getApiStatus, isUnauthorized, userFacingError } from "@/lib/errors";
 import { Glyph, Library } from "./Library";
 import styles from "./assistant.module.css";
 
-const prompts = [
-  ["Compare", "Compare Uber Eats vs other restaurants last month as a bar chart"],
-  ["Balances", "What’s my net worth by currency?"],
-  ["Spending", "What did I spend on groceries this month?"],
-];
+const prompts = ["Compare Uber Eats vs other restaurants last month as a bar chart",
+  "What’s my net worth by currency?", "What did I spend on groceries this month?"];
 
 type Chat = {
   household: string;
@@ -169,6 +171,11 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
   }
   const [fallback, setFallback] = useState("CAD");
   const [file, attach] = useState<DocumentPreview>();
+  const [chatMode, setChatMode] = useState<ChatMode>("choose");
+  const canChoose = !file && ai && settings?.generated_chat && settings.provider === "openai";
+  const conversational = !!canChoose && chatMode === "conversation";
+  const choosing = canChoose && chatMode === "choose";
+  const [sending, setSending] = useState(false);
   const [analysis, show] = useState<{ view: ViewSpec; rows: TransactionResponse[]; prompt: string }>();
   const figures = useMemo(() => analysis && analyzeView(analysis.rows, analysis.view), [analysis]);
 
@@ -276,12 +283,12 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
   }, []);
 
   useEffect(() => {
-    if (!log.current || busy) return;
+    if (!log.current || (busy && !sending)) return;
     const report = log.current.querySelector<HTMLElement>(".attachment-view");
     log.current.scrollTop = report
       ? report.getBoundingClientRect().top - log.current.getBoundingClientRect().top + log.current.scrollTop
-      : messages.length ? log.current.scrollHeight : 0;
-  }, [messages, busy, analysis?.prompt]);
+      : messages.length || sending ? log.current.scrollHeight : 0;
+  }, [messages, busy, sending, analysis?.prompt]);
 
   useEffect(() => {
     if (error && !busy) issue.current?.scrollIntoView({ block: "nearest" });
@@ -330,6 +337,16 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
   const projectId = project === undefined ? currentChat?.project_id : project;
   const selected = library?.projects.find(p => p.id === projectId);
 
+  function chooseMode(next: ChatMode) {
+    if (lock.current || uncertain) return;
+    setChatMode(next);
+    setError("");
+    requestAnimationFrame(() => {
+      if (next === "choose") document.getElementById("use-conversation")?.focus();
+      else input.current?.focus({ preventScroll: true });
+    });
+  }
+
   async function submit(checkOnly = false) {
     const question = draft.trim();
     if (lock.current || (!checkOnly && !question)) return;
@@ -339,12 +356,16 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
     let conversation = id;
     try {
       if (checkOnly && conversation) return await recover(conversation);
-      if (file || assistantReportPrompt(question)) {
+      if (file || assistantReportPrompt(question, conversational)) {
         try {
           await explore(question);
         } catch {
           setError("Couldn’t build this view. Try a date range, merchant and chart type.");
         }
+        return;
+      }
+      if (conversational && Array.from(question).length > conversationLimit) {
+        setError(conversationLengthError);
         return;
       }
       // A fast Enter can beat the consent request. Await that same request once
@@ -360,13 +381,14 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
         return;
       }
       show(undefined);
+      setSending(true);
       if (!conversation) {
         conversation = (await api.createConversation(initial.household, undefined, projectId)).id;
         if (!active.current) return;
         remember(initial.key, conversation);
         setId(conversation);
       }
-      const reply = await api.sendChat(conversation, question);
+      const reply = await api.sendChat(conversation, question, conversational);
       void loadHistory();
       if (!active.current) return;
       setMessages((before) => [
@@ -391,13 +413,14 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
     } finally {
       lock.current = false;
       if (active.current) {
+        setSending(false);
         setBusy(false);
         input.current?.focus({ preventScroll: true });
       }
     }
   }
 
-  const empty = !messages.length && !analysis;
+  const empty = !messages.length && !analysis && !sending;
   const provider = ai && !file ? aiProviderName(settings) : settings?.generated_chat && !file ? "AI settings" : "Local tools";
   const attachment = sampleOnly ? "Sample statement" : "Attach statement";
   return (
@@ -430,8 +453,8 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
               {selected && <p className={styles.project}><Glyph name="folder" />{selected.name}</p>}
               <h2>Ask Woney</h2>
               <div className={styles.prompts}>
-                {prompts.map(([label, question]) => (
-                  <button key={label} disabled={busy} onClick={() => {
+                {(conversational ? conversationPrompts : prompts).map(question => (
+                  <button key={question} disabled={busy} onClick={() => {
                     setDraft(question); setError(""); input.current?.focus();
                   }}>
                     {question}<Glyph name="fill" />
@@ -440,7 +463,7 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
               </div>
             </section>
           )}
-          {!!messages.length && !file && (
+          {(!!messages.length || sending) && !file && (
             <div role="log" aria-label="Conversation">
               {messages.map((m) => {
                 const { answer, tip, label } = splitReply(m);
@@ -452,6 +475,10 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
                   </div>
                 );
               })}
+              {sending && <>
+                <div className={styles.question}><strong>You</strong><p>{draft.trim()}</p></div>
+                <div className={styles.answer} role="status"><strong>Woney is thinking…</strong></div>
+              </>}
             </div>
           )}
         {analysis && figures && (
@@ -495,7 +522,7 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
         </div>
         <div className={styles.bottom}>
           {error && (
-            <div className={styles.issue} role="alert" ref={issue}>
+            <div className={styles.issue} role="alert" id="assistant-issue" ref={issue}>
               <span>{error}</span>
               {uncertain && <button type="button" className="btn btn-ghost" disabled={busy}
                 onClick={() => void submit(true)}>Check for reply</button>}
@@ -503,10 +530,19 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
           )}
           <form className={styles.composer} aria-busy={busy}
             onSubmit={event => { event.preventDefault(); void submit(); }}>
+            {choosing && <div className={styles.chatChoice}>
+              <p id="chat-disclosure">{conversationDisclosure}</p>
+              <div>
+                <button type="button" id="use-conversation" aria-describedby="chat-disclosure"
+                  disabled={busy || uncertain} onClick={() => chooseMode("conversation")}>Use conversational chat</button>
+                <button type="button" disabled={busy || uncertain}
+                  onClick={() => chooseMode("summary")}>Summaries only</button>
+              </div>
+            </div>}
             <textarea
-              ref={input} aria-label="Your question" aria-describedby="assistant-note"
-              placeholder={file ? "Ask about this statement" : "Ask about your money"}
-              rows={1} maxLength={4000} value={draft} readOnly={busy}
+              ref={input} aria-label="Your question" aria-describedby={error ? "assistant-issue assistant-note" : "assistant-note"}
+              placeholder={file ? "Ask about this statement" : conversational ? "Message Woney" : "Ask about your money"}
+              rows={1} maxLength={4000} value={sending ? "" : draft} readOnly={busy}
               onChange={event => { setDraft(event.target.value); setError(""); setUncertain(false); }}
               onKeyDown={event => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -532,17 +568,22 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
                 value={fallback} disabled={busy} onChange={e => setFallback(e.target.value)}>
                 {["CAD", "USD", "GBP", "EUR", "AUD", "INR", "JPY", "CHF", "NZD"].map(c => <option key={c} value={c}>{c} file</option>)}
               </select>}
-              <span role="status">{busy ? "Checking your records…" : file ? "Temporary preview" : ""}</span>
+              <span role="status">{busy && !sending ? "Checking…" : file ? "Temporary preview" : ""}</span>
               <button className={styles.send} type="submit" aria-label={uncertain ? "Resend" : "Ask Woney"} disabled={!draft.trim() || busy}>
                 {uncertain ? "Resend" : <Glyph name="arrow" />}
               </button>
             </div>
           </form>
-          <p className={styles.note} id="assistant-note">
-            {file ? "Statement questions use filters on this device. Leaving this chat clears the preview."
-              : settings?.generated_chat ? "Chats are saved. Reports are temporary. Check important figures."
-              : "Chats are saved. Reports and attachments are temporary."}
-          </p>
+          <div className={styles.note} id="assistant-note">
+            {canChoose && !choosing && <button type="button" aria-expanded="false"
+              disabled={busy || uncertain} onClick={() => chooseMode("choose")}>
+              {conversational ? "Conversational chat" : "Summaries only"}
+            </button>}
+            <span>{file ? "Statement questions use filters on this device. Leaving this chat clears the preview."
+              : choosing ? "Until you opt in, only summaries go to OpenAI. Woney saves chats."
+              : settings?.generated_chat ? "Chats are saved. Check important figures."
+              : "Chats are saved. Reports and attachments are temporary."}</span>
+          </div>
         </div>
       </div>
     </div>
