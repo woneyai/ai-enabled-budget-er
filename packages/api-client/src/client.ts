@@ -1141,14 +1141,12 @@ export class WoneyClient {
     );
   }
 
-  sendChat(conversationId: string, message: string, conversational = false, research = false) {
-    const withResearch = conversational && research;
+  sendChat(conversationId: string, message: string, automatic = false) {
     return this.request<MessageResponse>(
       "POST",
       `/v1/assistant/conversations/${conversationId}/messages`,
-      withResearch ? { message, conversational: true, research: true }
-        : conversational ? { message, conversational: true } : { message },
-      withResearch ? { auth: true, timeoutMs: 60_000, noRetry: true } : { auth: true },
+      automatic ? { message, automatic: true } : { message },
+      automatic ? { auth: true, timeoutMs: 60_000, noRetry: true } : { auth: true },
     );
   }
 }

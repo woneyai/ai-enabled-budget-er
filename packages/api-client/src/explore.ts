@@ -196,21 +196,20 @@ export function chatReportDefaults(memory?: import("./types").ChatMemory | null)
 }
 
 /** Interactive reports open outside saved conversations on both clients. */
-export function assistantReportPrompt(text: string, conversational = false, research = false) {
+export function assistantReportPrompt(text: string, automatic = false, previousTool?: string | null) {
   const command = text.replace(/["“][^"”]+["”]/g, " ");
   // A transaction chart cannot answer wealth or peer comparisons. Keep these
   // in the same chat even when a follow-up only says “vs the median?”.
-  const peers = /\b(?:net[\s-]*worth|wealth|peers|(?:my|our|same|their) age|age (?:group|band)|people (?:aged?|like me)|other canadians)\b/i;
+  const peers = /\b(?:net[\s-]*worth|wealth|salar(?:y|ies)|wages?|percentiles?|peers?|(?:my|our|same|their) age|age (?:group|band)|people (?:aged?|like me)|other canadians)\b/i;
   const benchmark = /\b(?:vs\.?|versus|against|to|with)\s+(?:the\s+)?(?:(?:national|canadian)\s+)?(?:median|typical|average)\b(?=\s*(?:[.?!,]|$)|\s+(?:canadians?|family|household|person|in canada)\b)/i;
   if (peers.test(command) || benchmark.test(command)) return;
-  if (research) {
+  if (previousTool === "peer_comparison" && !/\b(?:spending|payments?|purchases?|transactions?|expenses?|deposits?|cash flow|merchants?|groceries)\b/i.test(command)) return;
+  // In a conversation, comparisons, trends and mentions of a chart can be
+  // questions about a decision. Only a request to display a view opens it.
+  if (automatic) {
     const publicTopic = /\b(?:official|published|public|statcan|statistics canada|bank of canada|canadian|government|policy rate|tfsa|rrsp|inflation)\b/i;
     const activity = /\b(?:my|our)\s+(?:spending|payments|purchases|transactions|expenses|deposits|cash flow)\b/i;
     if (/\b(?:research|look up|search|web|online sources?)\b/i.test(command) || (publicTopic.test(command) && !activity.test(command))) return;
-  }
-  // In a conversation, comparisons, trends and mentions of a chart can be
-  // questions about a decision. Only a request to display a view opens it.
-  if (conversational) {
     if (/\b(?:without|no|don['’]t|do not|instead of)\b.{0,24}\b(?:chart|graph|diagram|table|list|report)\b/i.test(command)) return;
     const display = /\b(?:show|draw|plot|display|make|create|build|open|generate|see|visuali[sz]e|as|switch to|turn .+ into)\b/i;
     const view = /\b(?:sankey|flow diagram|histogram|timeline|chart|graph|table|report|transactions only|list of (?:my )?(?:transactions|purchases|expenses))\b/i;
