@@ -8,6 +8,8 @@ import pytest
 from sqlalchemy import select, update
 
 from app.assistant.chat_filter import filtered
+from app.assistant.conversation import _render
+from app.assistant.conversation_facts import conversational_evidence
 from app.assistant.models import Message
 from app.core.ai_budget import ChatAllowance, ChatDaily, DAILY_REQUESTS, LIMIT_MILLIDOLLARS, RESERVE_MILLIDOLLARS
 from app.core.config import get_settings
@@ -164,3 +166,16 @@ def test_placeholder_filter_handles_unknowns():
     assert "happy" not in filtered("My bank is happy bank.")
     assert "dollar" not in filtered("Can I save one dollar per day?")
     assert "not" in filtered("Why am I not on track?")
+
+
+async def test_spoken_explanation_and_partial_slots_never_lose_local_figures():
+    from uuid import uuid4
+
+    question = "I want to save CAD 4,500 for moving out in six months."
+    facts = await conversational_evidence(None, uuid4(), question, [], None)
+    plain = _render("Consider moving the monthly amount aside on payday.", facts)
+    assert "Save each month  ·  $750.00 CAD" in plain and "6 months" in plain
+    assert "$4,500.00 CAD" in plain and "payday" in plain
+    update = await conversational_evidence(None, uuid4(), "Actually, make that nine months.", [question], None)
+    partial = _render("Setting aside [MONTHLY_SAVING] may make this easier.", update)
+    assert "9 months" in partial and partial.count("$500.00 CAD") == 1 and "$750" not in partial
