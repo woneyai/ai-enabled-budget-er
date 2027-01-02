@@ -168,6 +168,15 @@
 }
 .answer { margin: 22px 0 28px; }
 .answer strong { font-size: .86rem; color: var(--positive); }
+.answer .source {
+  padding-inline: 3px;
+  border-radius: 4px;
+  color: var(--positive);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.source:hover { background: var(--accent-soft); }
 .question strong { position: absolute; clip-path: inset(100%); }
 .composer {
   border-radius: 24px;
@@ -221,7 +230,7 @@
   font-size: .85rem;
   font-weight: 700;
 }
-.chatChoice button + button { color: var(--muted); font-weight: 550; }
+.chatChoice button:last-child { color: var(--muted); font-weight: 550; }
 .chatChoice button:hover, .note button:hover { text-decoration: underline; }
 .note button::after {
   content: "";
@@ -286,6 +295,9 @@
   .thread { padding-inline: 0; }
 }
 @media (max-width: 560px) {
+  .chatChoice { padding-inline: 2px; }
+  .chatChoice div { gap: 0 8px; justify-content: space-around; flex-wrap: wrap; }
+  .chatChoice button { text-align: center; text-wrap: balance; overflow-wrap: normal; word-break: normal; }
   .workspace { height: max(455px, calc(100dvh - 202px)); }
   .thread :global(.attachment-view) { padding: 10px; }
   .heading { gap: 4px; }
@@ -294,4 +306,8 @@
   .question, .answer { max-width: 96%; }
   .welcome { gap: 10px; padding: 14px 0; }
   .modal { padding: 16px; }
+}
+@media (max-width: 450px) {
+  .chatChoice button span { display: none; }
+  .chatChoice button { flex: 1 0 min-content; }
 }

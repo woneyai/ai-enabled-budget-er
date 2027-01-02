@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import {
   chatError, aiProviderName, assistantReportPrompt, chatReportDefaults, splitReply,
   conversationDisclosure, conversationLengthError, conversationLimit, conversationPrompts,
+  researchPrompts, researchSources,
   type ChatMode, type ConversationResponse, type TransactionResponse, type ViewSpec,
 } from "@woney/api-client";
 import { api } from "../api";
@@ -32,7 +33,9 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
   const chatSettings = useChatSettings();
   const [chatMode, setChatMode] = useState<ChatMode>("choose");
   const canChoose = modeSettings?.generated_chat && modeSettings.provider === "openai";
-  const conversational = !!canChoose && chatMode === "conversation";
+  const research = !!canChoose && chatMode === "research";
+  const conversational = research || (!!canChoose && chatMode === "conversation");
+  const modeName = research ? "Web research" : conversational ? "Conversational chat" : "Summaries only";
   const choosing = canChoose && chatMode === "choose";
   const sending = action.pending === "send";
   useEffect(() => {
@@ -71,7 +74,7 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
     const text = message.trim();
     if (action.busy || messages.busy || check || !text) return;
     Keyboard.dismiss();
-    const prompt = assistantReportPrompt(text, conversational);
+    const prompt = assistantReportPrompt(text, conversational, research);
     if (prompt) {
       void action.run("report", async () => {
         const rows = await cashReportRows(api, householdId);
@@ -109,7 +112,7 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
         select(current);
         setDrafts((prev) => ({ ...prev, [draftKey]: "", [current.id]: text }));
       }
-      await api.sendChat(current.id, text, conversational);
+      await api.sendChat(current.id, text, conversational, research);
       setDrafts((prev) => ({ ...prev, [current.id]: "" }));
       setRevision((n) => n + 1);
       void history.refresh();
@@ -178,7 +181,7 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
         {!active && !action.busy && (
           <View style={styles.welcome}>
             <Text style={[ui.mast, styles.center]} accessibilityRole="header">Ask Woney</Text>
-            {(conversational ? conversationPrompts : examples).map(prompt => <Pressable key={prompt} accessibilityRole="button" style={styles.example}
+            {(research ? researchPrompts : conversational ? conversationPrompts : examples).map(prompt => <Pressable key={prompt} accessibilityRole="button" style={styles.example}
               onPress={() => { draft(prompt); input.current?.focus(); }}>
               <Text style={[ui.detail, ui.grow]}>{prompt}</Text><Text style={ui.detail}>↗</Text>
             </Pressable>)}
@@ -190,7 +193,12 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
             <View key={item.id} style={item.role === "user" ?
               styles.bubble : { gap: 5, marginRight: 10 }}>
               {item.role !== "user" && <Text style={[ui.title, { color: colors.positive }]}>Woney</Text>}
-              <Text style={ui.body} selectable>{answer}</Text>
+              <Text style={ui.body} selectable>{researchSources(item)?.map((part, index) => typeof part === "string" ? part :
+                <Text key={index} accessibilityRole="link" accessibilityLabel={part.label} style={styles.source}
+                  onPress={() => void Linking.openURL(part.href).catch(() => action.setError("Couldn’t open this source. Try again."))}>
+                  {part.text}
+                </Text>
+              ) ?? answer}</Text>
               {!!tip && <>
                 <Text style={ui.caption}>{label}</Text>
                 <Text style={ui.body} selectable>{tip}</Text>
@@ -200,7 +208,7 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
         })}
         {sending && !!message && <View style={styles.bubble}><Text style={ui.body}>{message.trim()}</Text></View>}
         {action.busy && <Text accessibilityLiveRegion="polite" style={ui.detail}>
-          {action.pending === "report" ? "Building your report…" : "Woney is thinking…"}
+          {action.pending === "report" ? "Building your report…" : research ? "Woney is checking sources…" : "Woney is thinking…"}
         </Text>}
         <Notice message={action.error} />
         {check && <Link label="I’ve checked chat history" disabled={messages.busy}
@@ -209,17 +217,21 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
       </ScrollView>
       <View style={styles.composer}>
         {choosing && <View style={styles.choice}>
-          <ScrollView style={{ maxHeight: 110, flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+          <ScrollView style={{ maxHeight: 135, flexGrow: 0 }} keyboardShouldPersistTaps="handled">
             <Text style={ui.caption}>{conversationDisclosure}</Text>
           </ScrollView>
-          <View style={styles.tools}>
-            <Pressable accessibilityRole="button" accessibilityHint={conversationDisclosure} style={[ui.touch, { flexShrink: 1 }]}
+          <View style={styles.choices}>
+            <Pressable accessibilityRole="button" accessibilityHint={conversationDisclosure} style={[ui.touch, { flexGrow: 1, flexBasis: 108 }]}
               disabled={action.busy || check} onPress={() => chooseMode("conversation")}>
               <Text style={styles.modeLabel}>Use conversational chat</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" style={[ui.touch, { flexShrink: 1 }]}
+            <Pressable accessibilityRole="button" accessibilityHint={conversationDisclosure} style={[ui.touch, { flexGrow: 1, flexBasis: 63 }]}
+              disabled={action.busy || check} onPress={() => chooseMode("research")}>
+              <Text style={styles.modeLabel}>Use web research</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" style={[ui.touch, { flexGrow: 1, flexBasis: 78 }]}
               disabled={action.busy || check} onPress={() => chooseMode("summary")}>
-              <Text style={[ui.link, { color: colors.muted, textAlign: "center" }]}>Summaries only</Text>
+              <Text style={[styles.modeLabel, { color: colors.muted }]}>Summaries only</Text>
             </Pressable>
           </View>
         </View>}
@@ -230,9 +242,9 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
           <ChatIcon name="add" label="Explore a document" press={() => { Keyboard.dismiss(); setMode("file"); }} disabled={action.busy} />
           {canChoose && !choosing ? <Pressable style={[ui.grow, ui.touch]} accessibilityRole="button"
             disabled={action.busy || check} accessibilityHint="Change how OpenAI uses this chat"
-            accessibilityLabel={conversational ? "Conversational chat" : "Summaries only"}
+            accessibilityLabel={modeName}
             onPress={() => chooseMode("choose")}>
-            <Text style={styles.modeLabel}>{conversational ? "Conversational chat" : "Summaries only"} ▾</Text>
+            <Text style={styles.modeLabel}>{modeName} ▾</Text>
           </Pressable> : <Text style={[ui.caption, ui.grow]}>
             {choosing ? "Only summaries go to OpenAI until you opt in." : "Chats are saved. Check important figures."}
           </Text>}
@@ -254,7 +266,9 @@ const styles = StyleSheet.create({
   composer: { marginBottom: 12, marginTop: 4, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border,
     borderRadius: 24, padding: 8, width: "94%", maxWidth: 670, alignSelf: "center" },
   choice: { marginHorizontal: 10, paddingTop: 6, borderBottomColor: colors.border, borderBottomWidth: 1 },
+  choices: { flexDirection: "row", flexWrap: "wrap", columnGap: 6 },
   modeLabel: { color: colors.positive, fontSize: 14, fontWeight: "600", textAlign: "center" },
+  source: { color: colors.positive, fontWeight: "700", textDecorationLine: "underline" },
   input: { paddingHorizontal: 12, paddingVertical: 10, color: colors.text, maxHeight: 130, minHeight: 44, fontSize: 16 },
   tools: { flexDirection: "row", alignItems: "center", gap: 8 },
 });

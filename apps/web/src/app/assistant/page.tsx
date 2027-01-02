@@ -13,6 +13,8 @@ import {
   conversationLengthError,
   conversationLimit,
   conversationPrompts,
+  researchPrompts,
+  researchSources,
   analyzeView,
   assistantReportPrompt,
   defaultView,
@@ -173,7 +175,8 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
   const [file, attach] = useState<DocumentPreview>();
   const [chatMode, setChatMode] = useState<ChatMode>("choose");
   const canChoose = !file && ai && settings?.generated_chat && settings.provider === "openai";
-  const conversational = !!canChoose && chatMode === "conversation";
+  const research = !!canChoose && chatMode === "research";
+  const conversational = research || (!!canChoose && chatMode === "conversation");
   const choosing = canChoose && chatMode === "choose";
   const [sending, setSending] = useState(false);
   const [analysis, show] = useState<{ view: ViewSpec; rows: TransactionResponse[]; prompt: string }>();
@@ -356,7 +359,7 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
     let conversation = id;
     try {
       if (checkOnly && conversation) return await recover(conversation);
-      if (file || assistantReportPrompt(question, conversational)) {
+      if (file || assistantReportPrompt(question, conversational, research)) {
         try {
           await explore(question);
         } catch {
@@ -388,7 +391,7 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
         remember(initial.key, conversation);
         setId(conversation);
       }
-      const reply = await api.sendChat(conversation, question, conversational);
+      const reply = await api.sendChat(conversation, question, conversational, research);
       void loadHistory();
       if (!active.current) return;
       setMessages((before) => [
@@ -453,7 +456,7 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
               {selected && <p className={styles.project}><Glyph name="folder" />{selected.name}</p>}
               <h2>Ask Woney</h2>
               <div className={styles.prompts}>
-                {(conversational ? conversationPrompts : prompts).map(question => (
+                {(research ? researchPrompts : conversational ? conversationPrompts : prompts).map(question => (
                   <button key={question} disabled={busy} onClick={() => {
                     setDraft(question); setError(""); input.current?.focus();
                   }}>
@@ -470,14 +473,17 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
                 return (
                   <div key={m.id} className={m.role === "user" ? styles.question : styles.answer}>
                     <strong>{m.role === "user" ? "You" : "Woney"}</strong>
-                    <p>{answer}</p>
+                    <p>{researchSources(m)?.map((part, index) => typeof part === "string" ? part :
+                      <a key={index} className={styles.source} href={part.href} aria-label={part.label}
+                        title={part.label} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{part.text}</a>
+                    ) ?? answer}</p>
                     {tip && <p><strong>{label}</strong><br />{tip}</p>}
                   </div>
                 );
               })}
               {sending && <>
                 <div className={styles.question}><strong>You</strong><p>{draft.trim()}</p></div>
-                <div className={styles.answer} role="status"><strong>Woney is thinking…</strong></div>
+                <div className={styles.answer} role="status"><strong>{research ? "Woney is checking sources…" : "Woney is thinking…"}</strong></div>
               </>}
             </div>
           )}
@@ -533,8 +539,10 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
             {choosing && <div className={styles.chatChoice}>
               <p id="chat-disclosure">{conversationDisclosure}</p>
               <div>
-                <button type="button" id="use-conversation" aria-describedby="chat-disclosure"
-                  disabled={busy || uncertain} onClick={() => chooseMode("conversation")}>Use conversational chat</button>
+                <button type="button" id="use-conversation" aria-label="Use conversational chat" aria-describedby="chat-disclosure"
+                  disabled={busy || uncertain} onClick={() => chooseMode("conversation")}>Use <span>conversational </span>chat</button>
+                <button type="button" aria-describedby="chat-disclosure"
+                  disabled={busy || uncertain} onClick={() => chooseMode("research")}>Use web research</button>
                 <button type="button" disabled={busy || uncertain}
                   onClick={() => chooseMode("summary")}>Summaries only</button>
               </div>
@@ -577,7 +585,7 @@ function Conversation({ initial, mode }: { initial: Chat; mode: ReturnType<typeo
           <div className={styles.note} id="assistant-note">
             {canChoose && !choosing && <button type="button" aria-expanded="false"
               disabled={busy || uncertain} onClick={() => chooseMode("choose")}>
-              {conversational ? "Conversational chat" : "Summaries only"}
+              {research ? "Web research" : conversational ? "Conversational chat" : "Summaries only"}
             </button>}
             <span>{file ? "Statement questions use filters on this device. Leaving this chat clears the preview."
               : choosing ? "Until you opt in, only summaries go to OpenAI. Woney saves chats."

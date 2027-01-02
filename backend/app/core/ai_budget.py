@@ -18,6 +18,12 @@ from app.core.database import Base
 # Re-evaluate before changing provider, pricing, request limits or service tier.
 LIMIT_MILLIDOLLARS = 25_000
 RESERVE_MILLIDOLLARS = 5
+# Responses API search is isolated to a single tool invocation, standard tier,
+# GPT-6 Luna, 128k web context and 900 output tokens. At $10/1k searches,
+# even $0.25/M input + $0.75/M output totals under $0.05. Keep a margin for
+# protocol and tool overhead. Re-evaluate the bounds before changing models.
+SEARCH_MILLIDOLLARS = 100
+SEARCH_UNITS = 10
 DAILY_REQUESTS = 100
 
 
@@ -45,17 +51,19 @@ def _initialize_fixture(table, connection, **kw):
     connection.execute(table.insert().values(id=1, reserved_millis=0))
 
 
-async def reserve_chat_request(db: AsyncSession, user_id: uuid.UUID) -> None:
+async def reserve_chat_request(db: AsyncSession, user_id: uuid.UUID, *, research: bool = False) -> None:
     """Call after read-only checks, before network I/O. Missing row fails closed."""
     if db.new or db.dirty or db.deleted:
         raise RuntimeError("Chat reservation requires a clean transaction")
+    debit = SEARCH_MILLIDOLLARS if research else RESERVE_MILLIDOLLARS
+    units = SEARCH_UNITS if research else 1
     claimed = await db.scalar(
         update(ChatAllowance)
         .where(
             ChatAllowance.id == 1,
-            ChatAllowance.reserved_millis <= LIMIT_MILLIDOLLARS - RESERVE_MILLIDOLLARS,
+            ChatAllowance.reserved_millis <= LIMIT_MILLIDOLLARS - debit,
         )
-        .values(reserved_millis=ChatAllowance.reserved_millis + RESERVE_MILLIDOLLARS)
+        .values(reserved_millis=ChatAllowance.reserved_millis + debit)
         .returning(ChatAllowance.id)
     )
     if claimed is None:
@@ -64,17 +72,17 @@ async def reserve_chat_request(db: AsyncSession, user_id: uuid.UUID) -> None:
     today = datetime.now(UTC).date()
     insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
     daily = await db.scalar(
-        insert(ChatDaily).values(user_id=user_id, day=today, requests=1)
+        insert(ChatDaily).values(user_id=user_id, day=today, requests=units)
         .on_conflict_do_update(
             index_elements=[ChatDaily.user_id],
             set_={"day": today, "requests": case(
-                (ChatDaily.day < today, 1), else_=ChatDaily.requests + 1,
+                (ChatDaily.day < today, units), else_=ChatDaily.requests + units,
             )},
-            where=(ChatDaily.day < today) | ((ChatDaily.day == today) & (ChatDaily.requests < DAILY_REQUESTS)),
+            where=(ChatDaily.day < today) | ((ChatDaily.day == today) & (ChatDaily.requests <= DAILY_REQUESTS - units)),
         ).returning(ChatDaily.requests)
     )
     if daily is None:
         await db.rollback()
-        raise HTTPException(429, detail={"code": "AI_DAILY_LIMIT"})
+        raise HTTPException(429, detail={"code": "AI_RESEARCH_LIMIT" if research else "AI_DAILY_LIMIT"})
     # A failed model call or a later conversation write cannot undo this debit.
     await db.commit()

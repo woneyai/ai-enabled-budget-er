@@ -211,13 +211,19 @@ async def _answer(db: AsyncSession, convo: Conversation, plan: Comparison) -> st
     return "\n\n".join((lead, comparison, note, _SOURCE))
 
 
-async def compare_if_requested(db: AsyncSession, convo: Conversation, text: str) -> Message | None:
+async def compare_if_requested(
+    db: AsyncSession, convo: Conversation, text: str, *, research: bool = False,
+) -> Message | None:
     """Resolve contiguous clarifications only in this authenticated chat, across both modes."""
     text = normalize(text)
     if len(text) > 1200:
         return None  # The conversational route still enforces its length limit.
     question = redact_user_text(text)
     q = " ".join(question.lower().split())
+    # Keep personal comparisons on the local table. In research mode, let
+    # general statistics questions and their follow-ups reach public sources.
+    if research and _WORTH.search(q) and not re.search(r"\b(?:my|mine|me|our|i|im|we)\b", q) and not _amounts(q):
+        return None
     if not (_starts(q) or _related(q)):
         return None
     recent = (await db.execute(
@@ -227,6 +233,8 @@ async def compare_if_requested(db: AsyncSession, convo: Conversation, text: str)
     )).all()
     prior = []
     for content, tag in recent:
+        if tag == "research_prompt":
+            break
         old = " ".join(normalize(content).lower().split())
         if tag != "wealth_prompt" and not _starts(old):
             # A plain balance request can establish the subject for a new
