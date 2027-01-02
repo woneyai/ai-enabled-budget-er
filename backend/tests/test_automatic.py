@@ -125,8 +125,10 @@ async def agent(client, register_payload, monkeypatch):
 
 
 async def test_exact_four_prompts_then_direct_salary_reply(agent):
-    for question in ORIGINAL[:3]:
-        assert "age" in (await agent.ask(question, SALARY)).lower()
+    prompts = [await agent.ask(question, SALARY) for question in ORIGINAL[:3]]
+    assert all("age" in prompt.lower() for prompt in prompts)
+    assert len(set(prompts)) == 3
+    assert "reply" in agent.plans[2]["recent"][-1]
     reply = await agent.ask(ORIGINAL[3], SALARY)
     assert "15 to 24" in reply and "16,200" in reply and "pid=1110007201" in reply
     assert "gross annual" in reply and "2,500" not in reply
@@ -135,6 +137,7 @@ async def test_exact_four_prompts_then_direct_salary_reply(agent):
     assert "age" in previous and any("salary" in text for text in previous)
     assert agent.plans[3]["signals"]["age"] and agent.plans[3]["signals"]["country"]
     assert "48,800" in await agent.ask("65000", SALARY)
+    assert "reply" not in agent.plans[-1]["recent"][-1]
     assert len(agent.plans) == 5 and not agent.searches and not agent.briefs
     assert await _reserved() == 5 * RESERVE_MILLIDOLLARS
     assert len(await agent.history()) == 10
@@ -143,8 +146,10 @@ async def test_exact_four_prompts_then_direct_salary_reply(agent):
 
 async def test_clarification_checks_known_fields_and_unsafe_requests(agent):
     prompt = "To find a matching pay group, what's your age and country?"
-    choose = lambda text: call("compare_peers", measure="salary", clarification=text)
+    def choose(text):
+        return call("compare_peers", measure="salary", clarification=text)
     assert await agent.ask(ORIGINAL[0], choose(prompt)) == prompt
+    assert await agent.ask("By age", choose(prompt)) != prompt
     reply = await agent.ask("I'm 22", choose(prompt))
     assert "your country" in reply and "your age" not in reply
     assert "email" not in await agent.ask("what?", choose("What is your email and country?"))
