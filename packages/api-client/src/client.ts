@@ -165,7 +165,7 @@ export class WoneyClient {
     method: string,
     path: string,
     body?: unknown,
-    opts: { auth?: boolean; retried?: boolean } = {},
+    opts: { auth?: boolean; retried?: boolean; timeoutMs?: number; noRetry?: boolean } = {},
   ): Promise<T> {
     const form = typeof FormData !== "undefined" && body instanceof FormData;
     const headers: Record<string, string> = form ? {} : { "Content-Type": "application/json" };
@@ -177,7 +177,7 @@ export class WoneyClient {
     const controller = new AbortController();
     const started = Date.now();
     const cold = this.lastResponseAt === undefined || started - this.lastResponseAt >= 10 * 60_000;
-    const timeout = this.opts.timeoutMs ?? (
+    const timeout = this.opts.timeoutMs ?? opts.timeoutMs ?? (
       path.startsWith("/v1/connections/") && method !== "GET" ? 90_000 :
       cold && (method === "GET" || path.startsWith("/v1/auth/")) ? 60_000 : 25_000
     );
@@ -206,7 +206,7 @@ export class WoneyClient {
       }
       if (resp.status < 500) this.lastResponseAt = Date.now();
       if (opts.auth && generation !== this.session) throw new ApiError(401, "Sign in again.");
-      if (resp.status === 401 && opts.auth && !opts.retried) {
+      if (resp.status === 401 && opts.auth && !opts.retried && !opts.noRetry) {
         clearTimeout(timer);
         // Several views may encounter an expired token at once. Rotate once.
         const changed = token !== this.storage.getAccessToken();
@@ -1141,12 +1141,14 @@ export class WoneyClient {
     );
   }
 
-  sendChat(conversationId: string, message: string, conversational = false) {
+  sendChat(conversationId: string, message: string, conversational = false, research = false) {
+    const withResearch = conversational && research;
     return this.request<MessageResponse>(
       "POST",
       `/v1/assistant/conversations/${conversationId}/messages`,
-      conversational ? { message, conversational: true } : { message },
-      { auth: true },
+      withResearch ? { message, conversational: true, research: true }
+        : conversational ? { message, conversational: true } : { message },
+      withResearch ? { auth: true, timeoutMs: 60_000, noRetry: true } : { auth: true },
     );
   }
 }
