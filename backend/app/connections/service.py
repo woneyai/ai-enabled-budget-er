@@ -172,7 +172,10 @@ def sync_allowed(connection: BankConnection, user_id: uuid.UUID | None = None) -
             mode == connection.bank_mode == "live"
             and connection.linked_by_user_id
             and (user_id is None or connection.linked_by_user_id == user_id)
-            and (connection.provider != "plaid" or connection.plaid_env == "production")
+            and (connection.provider != "plaid" or (
+                connection.plaid_env == "production"
+                and str(connection.linked_by_user_id) == settings.plaid_live_user_id
+            ))
         )
     if connection.provider == "plaid" and connection.plaid_env == "production":
         return False

@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.service import authenticator_enabled
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.users.models import User
@@ -21,12 +22,14 @@ class UserUpdateRequest(BaseModel):
 
 
 def _user_response(user: User) -> UserResponse:
+    settings = get_settings()
     return UserResponse(
         id=user.id,
         email=user.email,
         display_name=user.display_name,
         mfa_enabled=user.mfa_enabled,
         authenticator_enabled=authenticator_enabled(user),
+        plaid_live_allowed=settings.plaid_mode == "live" and settings.plaid_live_user_id == str(user.id),
         created_at=user.created_at,
     )
 

@@ -4,6 +4,7 @@ export interface UserResponse {
   display_name: string;
   mfa_enabled: boolean;
   authenticator_enabled?: boolean;
+  plaid_live_allowed?: boolean;
   created_at: string;
 }
 

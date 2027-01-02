@@ -6,7 +6,7 @@ const second = "b".repeat(64);
 /** Local synthetic households only. Every external resource is intercepted. */
 async function setup(page: Page, base: string) {
   const state = {
-    enabled: true as boolean | undefined, mode: "test", householdReads: [] as string[],
+    enabled: true as boolean | undefined, mode: "test", allowed: true as boolean | undefined, householdReads: [] as string[],
     creations: [] as string[], writes: [] as string[], provider: [] as string[],
     accounts: [{ id: "old", name: "Shared household" }, { id: "personal", name: "Maple household" }],
   };
@@ -25,7 +25,7 @@ async function setup(page: Page, base: string) {
     switch (url.pathname) {
       case "/healthz": return ok({ private_beta: true, bank_linking_enabled: state.enabled,
         statements_enabled: false, plaid_mode: state.mode, flinks_mode: "disabled" });
-      case "/v1/users/me": return ok({ id: "test", display_name: "Sam", email: "sam@example.test", mfa_enabled: true });
+      case "/v1/users/me": return ok({ id: "test", display_name: "Sam", email: "sam@example.test", mfa_enabled: true, plaid_live_allowed: state.allowed });
       case "/v1/households/":
         if (request.method() === "POST") {
           const created = { id: "new", name: request.postDataJSON().name };
@@ -66,6 +66,21 @@ test("private beta needs explicit opt-in and a provider mode before consent or a
   await expect(page.getByRole("link", { name: "Reconnect with Plaid" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Reconnect with Flinks" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(2);
+});
+
+test("live Plaid is hidden without explicit account access even from a direct link", async ({page, baseURL}) => {
+  const state = await setup(page, baseURL!);
+  state.mode = "live";
+  for (const allowed of [false, undefined]) {
+    state.allowed = allowed;
+    await page.goto("/connect?tab=plaid");
+    await expect(page.getByRole("group", {name: "Connection method"}).getByRole("button")).toHaveText(["Sample bank", "Sample statement"]);
+    await expect(page.getByRole("button", {name: "Agree and continue"})).toHaveCount(0);
+    await page.goto("/account#connections");
+    await expect(page.getByRole("link", {name: "Reconnect with Plaid"})).toHaveCount(0);
+  }
+  expect(state.provider).toEqual([]);
+  expect(state.writes).toEqual([]);
 });
 
 test("mismatched and missing mobile destinations cannot start a provider or expose bank management", async ({page, baseURL}) => {
