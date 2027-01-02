@@ -55,7 +55,7 @@ for (const [width, colorScheme] of [[1360, "light"], [375, "dark"]] as const) {
     const log = page.getByRole("log");
     await expect(input).toBeVisible();
     expect(created).toBe(0);
-    await page.getByRole("button", { name: /my net worth/ }).click();
+    await page.getByRole("button", { name: /thinking about moving out/i }).click();
     await expect(input).toBeFocused();
     await input.press("Shift+Enter");
     await input.pressSequentially("Please explain.");

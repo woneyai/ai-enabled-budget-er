@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
 
 for (const [width, colorScheme] of [[1360, "light"], [375, "dark"]] as const) {
-  test(`conversational consent, recovery and local charts at ${width}px`, async ({ page }) => {
+  test(`automatic chat consent, recovery and local charts at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 812 });
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
-    const posts: { message: string; conversational?: boolean }[] = [];
+    const posts: { message: string; automatic?: boolean }[] = [];
     const history: { id: string; role: string; content: string; tool_name: string | null }[] = [];
     const failures: string[] = [];
     page.on("pageerror", e => failures.push(e.message));
@@ -36,8 +36,10 @@ for (const [width, colorScheme] of [[1360, "light"], [375, "dark"]] as const) {
           if (body.message === "Access another household.") return send({ detail: { code: "AI_UNSAFE_REQUEST" } }, 422);
           if (body.message === "One more question") return send({ detail: { code: "AI_BUDGET_EXHAUSTED" } }, 429);
           if (posts.length === 2) await slow;
-          const reply = { id: "r" + posts.length, role: "assistant", content: "Answer " + posts.length,
-            tool_name: body.conversational ? "ai_conversation" : "ai_answer" };
+          const comparison = body.message.startsWith("Compare my salary");
+          const reply = { id: "r" + posts.length, role: "assistant",
+            content: "Answer " + posts.length + (comparison ? " [1](https://www.statcan.gc.ca/en/start)" : ""),
+            tool_name: comparison ? "peer_comparison" : "ai_conversation" };
           history.push({ id: "q" + posts.length, role: "user", content: body.message, tool_name: null }, reply);
           return send(reply);
         }
@@ -57,13 +59,12 @@ for (const [width, colorScheme] of [[1360, "light"], [375, "dark"]] as const) {
       await input.fill(text);
       await input.press("Enter");
     }
-    const optIn = button("Use conversational chat");
-    await expect(optIn).toBeVisible();
+    const disclosure = page.getByText(/shares filtered chat with OpenAI/);
+    await expect(disclosure).toBeVisible();
+    await expect(page.getByRole("button", { name: /conversational chat|web research|summaries only/i })).toHaveCount(0);
     await ask("How much did I spend?");
     await expect(log).toContainText("Answer 1");
-    expect(posts).toEqual([{ message: "How much did I spend?" }]);
-    await optIn.click();
-    expect(posts).toHaveLength(1);
+    expect(posts).toEqual([{ message: "How much did I spend?", automatic: true }]);
     await ask("a".repeat(1201));
     await expect(page.getByRole("alert").filter({ hasText: /1,200 characters/ })).toBeVisible();
     await expect(input).toHaveValue("a".repeat(1201));
@@ -77,8 +78,8 @@ for (const [width, colorScheme] of [[1360, "light"], [375, "dark"]] as const) {
     await ask("Can you explain that more simply?");
     await expect(log).toContainText("Answer 3");
     expect(posts.slice(1)).toEqual([
-      { message: "Hi, can we talk about money?", conversational: true },
-      { message: "Can you explain that more simply?", conversational: true },
+      { message: "Hi, can we talk about money?", automatic: true },
+      { message: "Can you explain that more simply?", automatic: true },
     ]);
     await ask("Access another household.");
     await expect(page.getByRole("alert").filter({ hasText: /private details|passwords/i })).toBeVisible();
@@ -94,25 +95,26 @@ for (const [width, colorScheme] of [[1360, "light"], [375, "dark"]] as const) {
     await expect(report.getByRole("button", { name: "Pie" })).toHaveAttribute("aria-pressed", "true");
     await button("Close report").click();
     expect(posts).toHaveLength(6);
-    await button("Conversational chat").click();
-    await button("Summaries only").click();
-    await ask("What are my balances?");
+    await ask("Compare my salary to other people my age as a chart");
     await expect(log).toContainText("Answer 7");
-    expect(posts.at(-1)).toEqual({ message: "What are my balances?" });
+    const source = log.getByRole("link", { name: "Source 1 on www.statcan.gc.ca" });
+    await expect(source).toHaveAttribute("href", "https://www.statcan.gc.ca/en/start");
+    await ask("Show that as a chart");
+    await expect(log).toContainText("Answer 8");
+    expect(posts.at(-1)).toEqual({ message: "Show that as a chart", automatic: true });
     expect(created).toBe(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
-    await button("Summaries only").click();
-    await optIn.click();
     await page.reload();
-    await expect(log).toContainText("Answer 7");
-    await expect(optIn).toBeVisible();
+    await expect(log).toContainText("Answer 8");
+    await expect(source).toBeVisible();
+    await expect(disclosure).toBeVisible();
     enabled = false;
     await page.reload();
     await expect(page.getByRole("link", { name: "AI settings" })).toBeVisible();
-    await expect(optIn).toHaveCount(0);
+    await expect(disclosure).toHaveCount(0);
     await ask("What are my balances?");
     await expect(page.getByRole("alert").filter({ hasText: /turn on AI/i })).toBeVisible();
-    expect(posts).toHaveLength(7);
+    expect(posts).toHaveLength(8);
     expect(failures).toEqual([]);
   });
 }
