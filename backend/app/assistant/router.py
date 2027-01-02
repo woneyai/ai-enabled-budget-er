@@ -227,6 +227,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     # Old clients and summary requests never send their wording to a model.
     conversational: StrictBool = False
+    research: StrictBool = False
 
 
 class MessageResponse(BaseModel):
@@ -308,13 +309,21 @@ async def delete_conversation(convo: OwnedConversation, db: DbDep):
 async def send_message(body: ChatRequest, convo: OwnedConversation, db: DbDep):
     if not body.message.strip():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a question.")
+    if body.research and not (body.conversational and get_settings().public_beta):
+        raise HTTPException(422, detail={"code": "AI_CONSENT_REQUIRED"})
     try:
         if get_settings().public_beta:
             from app.assistant.wealth import compare_if_requested
 
-            comparison = await compare_if_requested(db, convo, body.message.strip())
+            comparison = await compare_if_requested(db, convo, body.message.strip(), research=body.research)
             if comparison is not None:
                 return comparison
+            if body.research:
+                from app.assistant.research import research_if_needed
+
+                result = await research_if_needed(db, convo, body.message.strip())
+                if result is not None:
+                    return result
         if body.conversational:
             from app.assistant.conversation import converse
 
