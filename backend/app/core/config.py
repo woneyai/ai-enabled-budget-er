@@ -109,6 +109,9 @@ class Settings(BaseSettings):
     plaid_webhook_url: str | None = None
     plaid_redirect_uri: str | None = None
     plaid_rollout: str = "disabled"
+    # Private pilot. Never put the allowlisted user ID in a client build or health response.
+    plaid_live_user_id: str = ""
+    plaid_live_item_limit: int = 0
 
     # SnapTrade (brokerages: Wealthsimple, IBKR, …). Commercial API key.
     snaptrade_client_id: str | None = None
@@ -265,7 +268,11 @@ class Settings(BaseSettings):
             return "test" if self.plaid_rollout == "test" or (
                 not self.public_beta and self.plaid_rollout == "disabled"
             ) else "disabled"
-        if (self.plaid_env == "production" and self.plaid_rollout == "live"
+        # Previous releases recognize "live" and have no allowlist. A rollback
+        # with this deployment's configuration must keep new connections closed.
+        if (self.plaid_env == "production" and self.plaid_rollout == "personal"
+                and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", self.plaid_live_user_id)
+                and 1 <= self.plaid_live_item_limit <= 3
                 and self.plaid_products.strip().lower() == "transactions"
                 and self.plaid_country_codes.strip().upper() == "CA"
                 and self.plaid_callback() and self.plaid_return_uri()):

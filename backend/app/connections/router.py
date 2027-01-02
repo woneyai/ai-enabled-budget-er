@@ -228,6 +228,8 @@ async def create_plaid_link_token(
         except ProviderError:
             raise HTTPException(409, "plaid_incompatible") from None
         update_mode = True
+    else:
+        await plaid_attempts.check_capacity(db, user.id)
     try:
         token = await PlaidProvider().create_link_token(
             client_user_id=str(user.id),
@@ -336,6 +338,15 @@ async def _link_plaid(
         # Early duplicate warning only. The institution is confirmed again with Plaid.
         if institution_id and await _bank_already_linked(db, household_id, institution_id):
             raise HTTPException(409, "plaid_duplicate")
+        if settings.plaid_mode == "live":
+            # The provider can accept an exchange even if its response never
+            # arrives. Commit the single-use claim before crossing that boundary.
+            await db.commit()
+            # The commit released the household lock. Recheck ownership and
+            # hold it again until the resulting connection has been saved.
+            await plaid_attempts.guard_household(db, household_id, user.id)
+            if institution_id and await _bank_already_linked(db, household_id, institution_id):
+                raise HTTPException(409, "plaid_duplicate")
     if sample:
         if await _bank_already_linked(db, household_id, TEST_INSTITUTION):
             raise HTTPException(409, "plaid_duplicate")

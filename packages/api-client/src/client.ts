@@ -651,8 +651,15 @@ export class WoneyClient {
     );
   }
 
-  getBankStatus() {
-    return this.request<BankStatus>("GET", "/healthz");
+  async getBankStatus(): Promise<BankStatus> {
+    const status = await this.request<BankStatus>("GET", "/healthz");
+    if (status.plaid_mode !== "live") return status;
+    // Health reports deployment readiness. Only the signed-in profile knows eligibility.
+    const profile = await this.me().catch(() => null);
+    if (profile?.plaid_live_allowed === true) return status;
+    return { ...status, plaid_mode: "disabled",
+      bank_linking_enabled: status.bank_linking_enabled === true &&
+        (status.flinks_mode === "live" || status.flinks_mode === "test") };
   }
 
   createFlinksPortal(householdId: string, connectionId?: string) {

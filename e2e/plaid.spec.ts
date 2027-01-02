@@ -62,7 +62,7 @@ async function fixtures(page: Page) {
     if (request.method() === "POST" && path.startsWith(plaid)) state.posts.push({ path, body });
     switch (path) {
       case "/healthz": return json({ plaid_mode: state.mode, flinks_mode: "disabled" });
-      case "/v1/users/me": return json({ id: "me", display_name: "Maple", email: "fixture@example.test", mfa_enabled: state.mfa });
+      case "/v1/users/me": return json({ id: "me", display_name: "Maple", email: "fixture@example.test", mfa_enabled: state.mfa, plaid_live_allowed: true });
       case "/v1/households/": return json([{ id: "sample", name: "Maple household" }]);
       case "/v1/categories/": return json([]);
       case "/v1/categories/icons": return json({ icons: [], colors: [] });

@@ -175,13 +175,15 @@ async def test_beta_consent_callback_and_kill_switch(client, register_payload, m
     redirect = "https://woneyai.vercel.app/connect/plaid/return"
     for key, value in dict(
         beta_mode=True, plaid_env="production", public_app_url="https://woneyai.vercel.app",
+        plaid_live_user_id=(await client.get("/v1/users/me", headers=headers)).json()["id"],
+        plaid_live_item_limit=3,
         plaid_webhook_url="https://api.example.org/v1/connections/plaid/webhook",
         plaid_redirect_uri=redirect,
     ).items():
         monkeypatch.setattr(settings, key, value)
     start, resume = LINK + "/link-token", LINK + "/link-resume"
     assert (await client.post(start, headers=headers, json=data)).status_code == 403
-    monkeypatch.setattr(settings, "plaid_rollout", "live")
+    monkeypatch.setattr(settings, "plaid_rollout", "personal")
     status = (await client.get("/healthz")).json()
     assert status["private_beta"] and not status["email_signup_available"]
     assert status["bank_linking_enabled"] and status["plaid_mode"] == "live"
@@ -202,8 +204,8 @@ async def test_beta_consent_callback_and_kill_switch(client, register_payload, m
     returning = await client.post(resume, headers=headers, json=attempt)
     assert "no-store" in returning.headers["cache-control"] and returning.json() == link
     different = dict(**second, attempt_id=link["attempt_id"])
-    assert (await client.post(resume, headers=other, json=different)).status_code == 409
-    assert (await client.post(LINK, headers=other, json=dict(**different, public_token="fixture-link"))).status_code == 409
+    assert (await client.post(resume, headers=other, json=different)).status_code == 403
+    assert (await client.post(LINK, headers=other, json=dict(**different, public_token="fixture-link"))).status_code == 403
     assert (await client.post(LINK, headers=headers, json=dict(**data, public_token="fixture-link"))).status_code == 409
     invalid = await client.post(LINK, headers=headers, json=dict(**attempt, public_token="short"))
     assert invalid.status_code == 422 and "short" not in invalid.text
@@ -274,7 +276,9 @@ async def test_authenticator_login_is_session_bound_through_refresh(
     settings = get_settings()
     # Live mode requires the same protection outside the private beta.
     for key, value in dict(
-        plaid_env="production", plaid_rollout="live", public_app_url="https://woneyai.vercel.app",
+        plaid_env="production", plaid_rollout="personal", public_app_url="https://woneyai.vercel.app",
+        plaid_live_user_id=(await client.get("/v1/users/me", headers=original)).json()["id"],
+        plaid_live_item_limit=3,
         plaid_webhook_url="https://api.example.org/v1/connections/plaid/webhook",
         plaid_redirect_uri="https://woneyai.vercel.app/connect/plaid/return",
     ).items():

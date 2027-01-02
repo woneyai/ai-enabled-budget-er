@@ -35,6 +35,8 @@ function failureFor(err: unknown, submitted: boolean): Failure {
       return { message: "Plaid is temporarily unavailable. Please try again in a few minutes." };
     case "plaid_duplicate":
       return { message: "This bank is already linked. Refresh it in Account.", review: true };
+    case "plaid_limit":
+      return { message: "You’ve reached the limit for new bank connections. You can still manage your linked banks or upload a statement.", review: true };
     case "plaid_incompatible":
       return { message: "This bank can’t share transactions with Woney. Choose another bank or upload a statement." };
     case "plaid_expired":

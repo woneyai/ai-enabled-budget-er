@@ -12,4 +12,5 @@ class UserResponse(BaseModel):
     display_name: str
     mfa_enabled: bool
     authenticator_enabled: bool = False
+    plaid_live_allowed: bool = False
     created_at: datetime

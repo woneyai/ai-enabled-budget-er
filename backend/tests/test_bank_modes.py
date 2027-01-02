@@ -40,6 +40,11 @@ def test_modes_require_compatible_settings():
     settings.plaid_webhook_url = "https://api.example.org/v1/connections/plaid/webhook"
     settings.public_app_url = "https://woneyai.vercel.app"
     settings.plaid_redirect_uri = "https://woneyai.vercel.app/connect/plaid/return"
+    assert settings.plaid_mode == "disabled"
+    settings.plaid_live_user_id = str(uuid.uuid4())
+    settings.plaid_live_item_limit = 3
+    assert settings.plaid_mode == "disabled"  # legacy all-owner switch
+    settings.plaid_rollout = "personal"
     assert settings.plaid_mode == settings.flinks_mode == "live"
     for field, invalid in (
         ("plaid_redirect_uri", "https://other.example/connect/plaid/return"),

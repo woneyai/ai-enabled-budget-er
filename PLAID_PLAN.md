@@ -1,17 +1,17 @@
 # Woney · Canadian bank connections
 
-**Release posture, January 1, 2027.** Keep new links, registration and genuine statement uploads off in the private beta. This release prepares read-only accounts, reported balances and transactions. No transfers, credit decisions, paid add-ons or provider upgrades. Treat provider approval, an agreed spending limit and a supervised verification as separate release decisions. See [Flinks private instance setup](docs/flinks-live.md) for Flinks.
+**Release posture, January 2, 2027.** Private beta with one optional Canadian Plaid pilot owner. Keep registration and other live providers closed. Do not change statement access. Only read-only accounts, reported balances and Transactions are in scope. No transfers, credit decisions, paid add-ons or provider upgrades.
 
 ## Operator checklist
 
-The Plaid Build Kit dashboard read for the existing test team lists Sandbox, limited production, production, Canadian Transactions and a trial. These are product entitlements. They do not establish an approved Woney public launch, an unlimited trial or a price. Confirm company ownership before using a personal development team's access for Woney.
+The selected Plaid team is approved for production. Treat production as billed. Check existing Items and the current contracted rate before enabling a new connection or increasing a limit. Never use a trial flag as a billing guarantee.
 
 | State | Task and destination | Reason |
 | --- | --- | --- |
 | verified | [Dashboard](https://dashboard.plaid.com/) lists Canadian Transactions and Sandbox for the previously selected test team | Matches the read-only product scope |
-| needs_human | In [Dashboard](https://dashboard.plaid.com/) → API → Allowed redirect URIs, register exactly `https://woneyai.vercel.app/connect/plaid/return` for the approved Woney client and environment | This address was absent. It supports initial and update-mode bank OAuth where required. It is independent of Google sign-in. |
-| cannot_verify | In [Dashboard](https://dashboard.plaid.com/), confirm the Woney company profile, required security reviews, institution access, production permission, billing terms, existing Items and a spending limit | Product metadata alone does not prove approval or a zero-dollar public allowance |
-| needs_human | After approval, install the matching credentials from [Dashboard](https://dashboard.plaid.com/) in the API secret store and run a restricted test on that client | The live deployment has enrollment paused. No new Plaid-hosted Sandbox verification has been claimed for this revision |
+| verified | The approved client lists `https://woneyai.vercel.app/connect/plaid/return` and the Link data transparency description for tracking and managing finances | Web and Expo use this same HTTPS return address |
+| verified | [Dashboard](https://dashboard.plaid.com/activity/usage) reported one existing Transactions Item at review | Count it against the operator-approved total of three. At most two additional sessions are authorized. Recheck usage before enabling. |
+| needs_human | Set the matching Production credentials only on the Woney API, verify the rate and complete a private bank sign-in | Never put account identifiers, credentials or bank data into the repository. No public access. |
 | not_applicable | [Dashboard](https://dashboard.plaid.com/) global webhook subscriptions | This integration sets a per-Item callback at creation |
 | not_applicable | [Dashboard](https://dashboard.plaid.com/) Android package or iOS native Link setup | Expo Go opens Woney's HTTPS web flow in the system browser. No embedded WebView or native Plaid SDK is used |
 
@@ -23,7 +23,8 @@ The Plaid Build Kit dashboard read for the existing test team lists Sandbox, lim
 2. Verify the client in the Dashboard. Use a separate restricted staging deployment for tests. The server alone receives `WONEY_PLAID_CLIENT_ID`, `WONEY_PLAID_SECRET` and `WONEY_PLAID_ENV`. Set the environment to `sandbox` with `WONEY_PLAID_ROLLOUT=test` for simulation. Never copy a production credential to a preview build.
 3. Use `WONEY_PLAID_COUNTRY_CODES=CA` and `WONEY_PLAID_PRODUCTS=transactions`. The default history request is 365 days. The bank may supply less. Cached balances can be delayed. No real-time Balance product is purchased.
 4. For OAuth, the public app origin must appear in `WONEY_CORS_ORIGINS`. Use that exact HTTPS origin for `WONEY_PUBLIC_APP_URL` and append `/connect/plaid/return` for `WONEY_PLAID_REDIRECT_URI`. Register the matching staging or production URI separately. Use no query or fragment. Configure `WONEY_PLAID_WEBHOOK_URL` as the HTTPS API origin followed by `/v1/connections/plaid/webhook`. Render's external URL provides the default.
-5. Only with explicit authorization, use matching production credentials, `WONEY_PLAID_ENV=production` and `WONEY_PLAID_ROLLOUT=live` on a restricted deployment. That switch permits all eligible signed-in owners there. It does not impose a quota or enable registration. Keep access closed until costs, capacity, retention, recovery, institutional consent, callback latency and real-device QA are resolved.
+5. Deploy the restricted backend first. Set `WONEY_PLAID_LIVE_USER_ID` to the verified pilot owner's immutable UUID, `WONEY_PLAID_LIVE_ITEM_LIMIT=2`, `WONEY_PLAID_ENV=production` and `WONEY_PLAID_ROLLOUT=personal` on the API. Never use the old `live` switch. A rollback to the previous build must leave access closed.
+6. New Link sessions reserve a lifetime slot before returning the token. The slot is global across households and survives expiration, cancellation, exchange failure and disconnection. Repair and resume do not allocate a new slot. Preserve the `plaid_live_slot` audit records. This limits sessions, not provider invoices. Reconcile with Plaid before any change. Never raise the cap just because an attempt was cancelled.
 
 ## Verification and recovery
 
