@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assistantReportPrompt, defaultView, parseViewPrompt } from "../../../packages/api-client/src/explore.ts";
 import {
-  aiDisclosure, chatError, conversationDisclosure, conversationLimit, conversationPrompts, splitReply,
+  aiDisclosure, chatError, conversationDisclosure, conversationLimit, conversationPrompts,
+  researchPrompts, researchSources, splitReply,
 } from "../../../packages/api-client/src/assistant.ts";
 
 test("both chat modes keep wealth benchmarks out of transaction reports", () => {
@@ -59,6 +60,9 @@ test("the optional mode has its own disclosure, error recovery and multi-paragra
   assert.match(conversationDisclosure, /OpenAI/);
   assert.match(conversationDisclosure, /filtered/i);
   assert.match(conversationDisclosure, /recent/i);
+  assert.match(conversationDisclosure, /fixed list of public topics/i);
+  assert.match(conversationDisclosure, /never your wording or records/i);
+  assert.match(conversationDisclosure, /\$25/);
   assert.equal(conversationLimit, 1200);
   const error = code => chatError({ data: { detail: { code, message: "hidden" } } });
   assert.match(error("AI_UNSAFE_REQUEST"), /private details|passwords/i);
@@ -66,6 +70,44 @@ test("the optional mode has its own disclosure, error recovery and multi-paragra
   assert.match(error("AI_BUDGET_EXHAUSTED"), /allowance/i);
   assert.match(error("AI_LIMIT_REACHED"), /limit/i);
   assert.match(error("AI_DAILY_LIMIT"), /midnight UTC/i);
+  assert.match(error("AI_RESEARCH_LIMIT"), /research limit/i);
+  assert.match(error("AI_RESEARCH_UNAVAILABLE"), /verified sources/i);
+  assert.match(error("AI_RESEARCH_NEEDS_DETAIL"), /public topic/i);
   const content = "Let's start with rent.\n\nWhat are your fixed expenses?";
   assert.deepEqual(splitReply({ role: "assistant", tool_name: "ai_conversation", content }), { answer: content });
+});
+
+test("web research keeps public comparisons in chat and deliberate activity charts local", () => {
+  for (const question of [
+    ...researchPrompts.slice(0, 2), "How does that compare to my peers?",
+    "Show me the latest Bank of Canada report", "Show a table of official rates by month",
+    "Search for a report on rent in Toronto", "Compare TFSA vs RRSP",
+  ]) assert.equal(assistantReportPrompt(question, true, true), undefined, question);
+  for (const question of [
+    researchPrompts[2], "Show my spending as a pie chart", "List my transactions",
+    "Show a chart of my spending on public transit",
+  ]) assert.equal(assistantReportPrompt(question, true, true), question);
+});
+
+test("only numbered HTTPS citations in assistant research can open approved sources", () => {
+  const href = "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1110001601";
+  const marker = "[1](" + href + ")";
+  const content = "This is public " + marker + ".\n\nSources\n" + marker + " Statistics Canada";
+  const reply = { role: "assistant", tool_name: "web_research", content };
+  const source = { href, text: "[1]", label: "Source 1 on www150.statcan.gc.ca" };
+  assert.deepEqual(researchSources(reply), ["This is public ", source, ".\n\nSources\n", source, " Statistics Canada"]);
+  assert.equal(researchSources({ ...reply, role: "user" }), undefined);
+  assert.equal(researchSources({ ...reply, tool_name: "ai_conversation" }), undefined);
+  assert.equal(researchSources({ ...reply, content: "[Visit](" + href + ")" }), undefined);
+  for (const bad of [
+    "javascript:confirm", "http://canada.ca", "https://badcanada.ca", "https://canada.ca.example.org",
+    "https://name@canada.ca/", "https://canada.ca@other.test/", "https://canada.ca:443/",
+    "https://evil.test\\@canada.ca/", "https://%63anada.ca/", "https://canada.ca/%2f%2fevil.test",
+    "https://canada.ca/redirect?url=https%3A%2F%2Fevil.test", "https://canada.ca/?next=//evil.test",
+  ]) assert.equal(researchSources({ ...reply, content: "[1](" + bad + ")" }), undefined, bad);
+  const safe = "https://bankofcanada.ca/rates/";
+  const mixed = "See [1](https://other.test/) or [2](" + safe + ")";
+  assert.deepEqual(researchSources({ ...reply, content: mixed }), [
+    "See [1](https://other.test/) or ", { text: "[2]", href: safe, label: "Source 2 on bankofcanada.ca" },
+  ]);
 });
