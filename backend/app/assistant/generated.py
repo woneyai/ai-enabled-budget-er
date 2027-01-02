@@ -46,11 +46,12 @@ Fact = Literal[
     "LARGEST", "BREAKDOWN", "EARLIER_PERIOD", "EARLIER_SPENT", "EARLIER_INCOME",
     "EARLIER_NET", "DIFFERENCE", "CHANGE_RATE", "REDUCTION", "FREED", "REVISED_SPEND",
     "BALANCES", "ACCOUNTS", "TARGET", "REMAINING", "OVERAGE", "GOALS", "OTHER_SUBJECT", "OTHER_SPENT",
+    "RENT", "CURRENT_RENT", "REVISED_NET", "MONTHS", "MONTHLY_SAVING",
 ]
 
 
 class Brief(BaseModel):
-    """Only this schema and the fixed instructions may be sent to OpenAI."""
+    """The only financial evidence structure allowed to cross the model boundary."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
     topic: Topic
@@ -170,12 +171,22 @@ async def consent(db: AsyncSession, user_id: uuid.UUID) -> None:
 
 async def generate(db: AsyncSession, user_id: uuid.UUID, evidence: Evidence) -> str:
     data = _payload(evidence.brief)
-    await consent(db, user_id)
     _limit(user_id)
+    message = await _complete(db, user_id, data)
+    try:
+        return _render(Answer.model_validate_json(message).answer, evidence)
+    except (ValueError, TypeError):
+        raise failure("AI_UNAVAILABLE") from None
+
+
+async def _complete(db: AsyncSession, user_id: uuid.UUID, data: bytes) -> str:
+    if not data.isascii() or len(data) > 8192:
+        raise failure("AI_MESSAGE_TOO_LONG", 422)
+    await consent(db, user_id)
     settings = get_settings()
     # Reserve before sending. Timeout, refusal and invalid output are never
     # retried or refunded because the provider may already have billed them.
-    await reserve_chat_request(db)
+    await reserve_chat_request(db, user_id)
     try:
         async with asyncio.timeout(16), httpx.AsyncClient(
             timeout=15, trust_env=False, follow_redirects=False
@@ -196,8 +207,9 @@ async def generate(db: AsyncSession, user_id: uuid.UUID, evidence: Evidence) -> 
                 or message.get("refusal") or message.get("tool_calls")
             ):
                 raise ValueError("Incomplete or unexpected completion")
-            answer = Answer.model_validate_json(message["content"])
-            return _render(answer.answer, evidence)
+            if not isinstance(message.get("content"), str):
+                raise ValueError("Missing output")
+            return message["content"]
     except (TimeoutError, httpx.HTTPError, TypeError, KeyError, ValueError, AttributeError):
         # Keep provider errors, payloads, and malformed completions out of logs.
         raise failure("AI_UNAVAILABLE") from None

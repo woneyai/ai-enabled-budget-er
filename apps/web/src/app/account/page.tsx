@@ -330,10 +330,7 @@ export default function AccountPage() {
       <div className="page-header">
         <div>
           <h1>Account</h1>
-          <p>
-            Profile, linked banks, and category styling. The Assistant uses
-            privacy-filtered summaries — full account numbers are never sent to the AI.
-          </p>
+          <p>Manage your profile, linked banks, categories and AI privacy settings.</p>
         </div>
         {householdId && (
           <div className="page-actions">

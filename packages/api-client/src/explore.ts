@@ -196,8 +196,19 @@ export function chatReportDefaults(memory?: import("./types").ChatMemory | null)
 }
 
 /** Interactive reports open outside saved conversations on both clients. */
-export function assistantReportPrompt(text: string) {
+export function assistantReportPrompt(text: string, conversational = false) {
   const command = text.replace(/["“][^"”]+["”]/g, " ");
+  // In a conversation, comparisons, trends and mentions of a chart can be
+  // questions about a decision. Only a request to display a view opens it.
+  if (conversational) {
+    if (/\b(?:without|no|don['’]t|do not|instead of)\b.{0,24}\b(?:chart|graph|diagram|table|list|report)\b/i.test(command)) return;
+    const display = /\b(?:show|draw|plot|display|make|create|build|open|generate|see|visuali[sz]e|as|switch to|turn .+ into)\b/i;
+    const view = /\b(?:sankey|flow diagram|histogram|timeline|chart|graph|table|report|transactions only|list of (?:my )?(?:transactions|purchases|expenses))\b/i;
+    const direct = /^\s*(?:(?:pie|bar|line|donut|doughnut|cash flow) )?(?:chart|graph|diagram|sankey|histogram|timeline|table|transactions only|list (?:my )?(?:transactions|purchases|expenses|payments|deposits))\b/i;
+    const transactions = /\b(?:as a list|group by|by (?:merchants?|vendors?|stores?|categor(?:y|ies)|month|weekday))\b/i;
+    return direct.test(command) || (display.test(command) && (view.test(command) || transactions.test(command)))
+      ? text : undefined;
+  }
   const visual = /\b(sankey|flow diagram|pie|donut|doughnut|bars|histogram|timeline|chart|graph|trend|over time|table|transactions only)\b/i;
   const compare = /\b(vs|versus|against|compare|compared (?:to|with))\b/i;
   const group = /\b(group by|by (?:merchants?|vendors?|stores?|categor(?:y|ies)|month|weekday)|per merchant|list (?:my )?(?:spending|transactions|purchases))\b/i;
